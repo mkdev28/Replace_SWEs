@@ -1,30 +1,24 @@
 from pydantic import BaseModel, Field
 
 
-class ModelSelection(BaseModel):
-    """Primary and optional escalation model aliases (H5.11)."""
+class Limits(BaseModel):
+    """Execution and budget limits for an agent run (H5.1, H5.11, addendum)."""
 
-    primary: str = Field(min_length=1)
-    escalate_to: str | None = None
-
-
-class AgentLimits(BaseModel):
-    """Execution and budget limits for an agent run (H5.11)."""
-
-    max_steps: int = Field(gt=0)
-    token_cap: int = Field(gt=0)
-    wall_seconds: int = Field(gt=0)
-    failed_finishes: int = Field(ge=1)
+    max_steps: int = Field(default=30, gt=0)
+    token_cap: int = Field(default=200_000, gt=0)
+    wall_seconds: int = Field(default=900, gt=0)
+    failed_finishes: int = Field(default=3, ge=1)
 
 
 class AgentConfig(BaseModel):
-    """Per-agent configuration contract matching H5.11."""
+    """Per-agent configuration contract matching addendum §1 and ADR-B002."""
 
     name: str = Field(min_length=1)
-    model: ModelSelection
+    model: str = Field(min_length=1)
+    escalate_to: str | None = None
     prompt: str = Field(min_length=1)
     tools: list[str]
     permissions: str = Field(min_length=1)
-    limits: AgentLimits
+    limits: Limits = Field(default_factory=Limits)
     checks: list[str] = Field(default_factory=list)
     output_model: str = Field(min_length=1)

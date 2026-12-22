@@ -1,9 +1,7 @@
 {
   "name": "developer",
-  "model": {
-    "primary": "cheap-coder",
-    "escalate_to": "strong-planner"
-  },
+  "model": "cheap-coder",
+  "escalate_to": "strong-planner",
   "prompt": "prompts/developer.md",
   "tools": ["read", "write", "edit", "search", "run", "finish"],
   "permissions": "policies/developer.yaml",

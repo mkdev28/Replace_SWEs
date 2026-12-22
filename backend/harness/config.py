@@ -94,19 +94,19 @@ def load_agent_config(
         raise ConfigError(f"Invalid agent config in {agent_path}: {exc}") from exc
 
     models_cfg = load_models(models_path)
-    primary = models_cfg.models.get(agent_cfg.model.primary)
+    primary = models_cfg.models.get(agent_cfg.model)
     if primary is None:
         raise ConfigError(
-            f"Unknown primary model alias '{agent_cfg.model.primary}' "
+            f"Unknown primary model alias '{agent_cfg.model}' "
             f"in {agent_path} (not found in {models_path})"
         )
 
     escalate: ModelSpec | None = None
-    if agent_cfg.model.escalate_to is not None:
-        escalate = models_cfg.models.get(agent_cfg.model.escalate_to)
+    if agent_cfg.escalate_to is not None:
+        escalate = models_cfg.models.get(agent_cfg.escalate_to)
         if escalate is None:
             raise ConfigError(
-                f"Unknown escalate_to model alias '{agent_cfg.model.escalate_to}' "
+                f"Unknown escalate_to model alias '{agent_cfg.escalate_to}' "
                 f"in {agent_path} (not found in {models_path})"
             )
 

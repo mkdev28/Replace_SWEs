@@ -1,59 +1,44 @@
 import json
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from backend.schemas.config import AgentConfig
+from backend.schemas.config import AgentConfig, Limits
+
+EXAMPLES_DIR = Path(__file__).parent
 
 
-def test_agent_config_validates_h5_11_example_json() -> None:
-    payload = json.dumps(
-        {
-            "name": "developer",
-            "model": {"primary": "cheap-coder", "escalate_to": "strong-planner"},
-            "prompt": "prompts/developer.md",
-            "tools": ["read", "write", "edit", "search", "run", "finish"],
-            "permissions": "policies/developer.yaml",
-            "limits": {
-                "max_steps": 30,
-                "token_cap": 200000,
-                "wall_seconds": 900,
-                "failed_finishes": 3,
-            },
-            "checks": ["build", "lint", "tests"],
-            "output_model": "RunResult",
-        }
-    )
-    cfg = AgentConfig.model_validate_json(payload)
+def test_agent_config_example_json_validates() -> None:
+    raw = (EXAMPLES_DIR / "agent_config.json").read_text(encoding="utf-8")
+    cfg = AgentConfig.model_validate_json(raw)
     assert cfg.name == "developer"
-    assert cfg.model.primary == "cheap-coder"
-    assert cfg.model.escalate_to == "strong-planner"
-    assert cfg.limits.max_steps == 30
+    assert cfg.model == "cheap-coder"
+    assert cfg.escalate_to == "strong-planner"
+    assert cfg.limits == Limits()
     assert cfg.tools == ["read", "write", "edit", "search", "run", "finish"]
     assert cfg.checks == ["build", "lint", "tests"]
     assert cfg.output_model == "RunResult"
 
 
-def test_agent_config_allows_missing_escalate_to_and_empty_checks() -> None:
+def test_agent_config_defaults_limits_and_optional_fields() -> None:
     payload = json.dumps(
         {
             "name": "pm",
-            "model": {"primary": "strong-planner"},
+            "model": "strong-planner",
             "prompt": "prompts/pm.md",
             "tools": ["read", "search", "finish"],
             "permissions": "policies/pm.yaml",
-            "limits": {
-                "max_steps": 15,
-                "token_cap": 50000,
-                "wall_seconds": 300,
-                "failed_finishes": 2,
-            },
             "output_model": "PMOutput",
         }
     )
     cfg = AgentConfig.model_validate_json(payload)
-    assert cfg.model.escalate_to is None
+    assert cfg.escalate_to is None
     assert cfg.checks == []
+    assert cfg.limits.max_steps == 30
+    assert cfg.limits.token_cap == 200_000
+    assert cfg.limits.wall_seconds == 900
+    assert cfg.limits.failed_finishes == 3
 
 
 @pytest.mark.parametrize(
@@ -69,7 +54,7 @@ def test_agent_config_rejects_invalid_limits(bad_limits: dict[str, int]) -> None
     payload = json.dumps(
         {
             "name": "developer",
-            "model": {"primary": "cheap-coder"},
+            "model": "cheap-coder",
             "prompt": "prompts/developer.md",
             "tools": ["read"],
             "permissions": "policies/developer.yaml",
@@ -85,15 +70,9 @@ def test_agent_config_rejects_missing_required_field() -> None:
     payload = json.dumps(
         {
             "name": "developer",
-            "model": {"primary": "cheap-coder"},
+            "model": "cheap-coder",
             "tools": ["read"],
             "permissions": "policies/developer.yaml",
-            "limits": {
-                "max_steps": 30,
-                "token_cap": 200000,
-                "wall_seconds": 900,
-                "failed_finishes": 3,
-            },
             "output_model": "RunResult",
         }
     )
