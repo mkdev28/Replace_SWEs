@@ -425,3 +425,19 @@ The numeric targets are proposed starting values. Set final values after the fir
 9.  The contracts in H6 are frozen and versioned.
 10.  A README explains how to run the harness, add a tool and add an agent.
 H14. Open design questions
+
+| ID | Question | Answer | By |
+|---|---|---|---|
+| H1 | Can every machine run Docker? | yes | P0 |
+| H2 | Python version and package manager | One of each for everyone | P0 |
+| H3 | Any LangChain? | as required | P0 |
+| H4 | Postgres or JSON Lines first? | JSON Lines until P3, Postgres from P5 | P0 |
+| H5 | First provider and model? | Test two, compare cost per solved task | P1 |
+| H6 | Parallel tool calls? | Read-only only | P1 |
+| H7 | Edit format | Exact replace | P1 |
+| H8 | Planning step? | Plan file always, no separate phase | P1 |
+| H9 | Sandbox network | None, prebuilt images | P2 |
+| H10 | Who overrides protected paths? | Humans only, logged | P2 |
+| H11 | Langfuse or LangSmith? | Langfuse | P3 |
+| H12 | Compaction threshold | About 75 percent, then tune | P4 |
+| H13 | LangGraph vs event log boundary | Pipeline state in LangGraph, run detail in the log | P5 |
