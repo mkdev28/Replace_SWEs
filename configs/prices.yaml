@@ -1,0 +1,13 @@
+{
+  "usd_to_inr": 95.0,
+  "models": {
+    "llama-3.1-8b-instant": {
+      "input_per_1m_usd": 0.05,
+      "output_per_1m_usd": 0.08
+    },
+    "llama-3.3-70b-versatile": {
+      "input_per_1m_usd": 0.59,
+      "output_per_1m_usd": 0.79
+    }
+  }
+}
