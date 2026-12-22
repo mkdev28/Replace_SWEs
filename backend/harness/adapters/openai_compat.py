@@ -1,4 +1,5 @@
 import json
+import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
@@ -115,22 +116,28 @@ class OpenAICompatibleAdapter:
         api_key: str,
         prices: dict[str, tuple[float, float]] | None = None,
         timeout_s: float = 60.0,
+        max_retries: int = 3,
+        base_delay_s: float = 1.0,
         transport: Transport | None = None,
+        sleep: Callable[[float], None] | None = None,
     ) -> None:
         self._url = f"{base_url.rstrip('/')}/chat/completions"
         self._api_key = api_key
         self._prices = prices
         self._timeout_s = timeout_s
+        self._max_retries = max_retries
+        self._base_delay_s = base_delay_s
         self._transport = transport or _default_transport
+        self._sleep = sleep or time.sleep
 
-    def call(
+    def _send_with_retries(
         self,
         messages: list[dict[str, Any]],
         tools: list[dict[str, Any]],
         *,
         model: str,
         max_tokens: int,
-        temperature: float = 0.0,
+        temperature: float,
     ) -> ModelReply:
         headers = {
             "Authorization": f"Bearer {self._api_key}",
@@ -145,7 +152,61 @@ class OpenAICompatibleAdapter:
         if tools:
             payload["tools"] = tools
 
-        status, body = self._transport(self._url, headers, payload, self._timeout_s)
-        if status >= 400:
-            raise AdapterError(f"Model API error HTTP {status}: {body[:200]}")
-        return _parse_reply(body, model=model, prices=self._prices)
+        for attempt in range(self._max_retries + 1):
+            try:
+                status, body = self._transport(
+                    self._url, headers, payload, self._timeout_s
+                )
+            except TimeoutError as exc:
+                raise AdapterError(f"Model API call timed out: {exc}") from exc
+
+            if status == 429 or 500 <= status < 600:
+                if attempt < self._max_retries:
+                    self._sleep(self._base_delay_s * (2**attempt))
+                    continue
+                raise AdapterError(
+                    f"Model API failed after {self._max_retries} retries (HTTP {status})"
+                )
+
+            if status >= 400:
+                raise AdapterError(f"Model API error HTTP {status}: {body[:200]}")
+
+            return _parse_reply(body, model=model, prices=self._prices)
+
+        raise AdapterError("Model API retry loop exited unexpectedly")
+
+    def call(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        model: str,
+        max_tokens: int,
+        temperature: float = 0.0,
+    ) -> ModelReply:
+        try:
+            return self._send_with_retries(
+                messages,
+                tools,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+        except MalformedToolCallError as exc:
+            repair_messages = [
+                *messages,
+                {
+                    "role": "user",
+                    "content": (
+                        f"Your previous tool call was malformed ({exc}). "
+                        "Retry with valid JSON object arguments."
+                    ),
+                },
+            ]
+            return self._send_with_retries(
+                repair_messages,
+                tools,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
