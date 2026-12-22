@@ -1,0 +1,12 @@
+{
+  "harness-gate": {
+    "PreToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          { "type": "command", "command": "python scripts/gate_hook.py", "timeout": 20 }
+        ]
+      }
+    ]
+  }
+}

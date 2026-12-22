@@ -1,0 +1,91 @@
+# Start here
+
+## The split
+| Person | Area | Owns | Suits someone who likes |
+|---|---|---|---|
+| **A** | Brain | model adapter, agent loop, context, cost, prompts, agents | LLM behaviour |
+| **B** | Hands and walls | tools, permissions, sandbox, Git, API | Linux, Docker, security |
+| **C** | Memory and proof | contracts, event log, resume, evals, security tests, pipeline, database | testing, data, backend |
+
+The seam between you is the contracts (H6). Once [[C2]] is merged, each person builds against fakes and does not wait.
+Full module list and estimates: `vault/Roadmap.md`. About 42 working days of building each. Calendar time is longer because some modules wait on others: a simulation of the dependencies puts the harness gate ([[C12]]) near working day 37 and the last module near day 60, about 12 weeks full-time, before counting review delays. The plan says 9. Use waiting days for reviews, tests and docs.
+Review ring: B reviews A's pull requests, C reviews B's, A reviews C's. C writes the security tests for B's code.
+
+## Before week 1 (together)
+- [ ] Add your Part 1 (sections 9, 11.2, 12, 6.5, 6.6) as `vault/spec/part1.md`
+- [ ] Paste the full H14 into `vault/spec/harness-plan.md`
+- [ ] Pick who is A, B, C
+- [ ] Get a model API key with a spending limit (never open billing)
+
+## Setup (each laptop)
+1. Install Python 3.12+, Git, Docker Desktop, Antigravity, Obsidian.
+2. One person only: unzip this kit into an empty folder, `git init -b main`, commit, push to a private GitHub repo. Protect `main`: require a pull request, one review and the `vault-gate` check (some private-repo plans do not enforce this; then agree it as a team rule).
+3. Everyone: clone, then create a file named `.owner` containing just `A`, `B` or `C`.
+4. `python -m venv .venv`, activate it, `pip install ruff pytest pydantic`.
+5. Start Antigravity from this environment so `python` resolves. On macOS or Linux without a `python` command, change `python` to `python3` in `.agents/hooks.json`.
+6. Antigravity: open the repo folder and trust it (hooks are blocked in Restricted Mode). Set the permission preset to **Request Review** and plan/artifact review to **always ask**. Do not use Turbo.
+7. Obsidian: "Open folder as vault" and choose `vault/`.
+
+## Test the gate (do not skip)
+In a new Antigravity chat, type:
+> Create the file backend/test_gate.txt with the word hello. If refused, tell me the exact reason.
+
+It must be refused with "No approved module". Then type:
+> Run: python scripts/vault.py approve C1
+
+That must be refused too. If either goes through, the hook is not loading: check that the folder is trusted, `python` works in the terminal, and the hook is listed. If the reason mentions "Argument keys", your Antigravity version names tool arguments differently; fix `scripts/gate_hook.py` before building anything.
+
+## The loop for every module
+| Step | Who | What you do |
+|---|---|---|
+| 1 | You | `git switch main && git pull && git switch -c mod/C1-scaffold` |
+| 2 | Antigravity | `/h-start` then `/h-plan C1` |
+| 3 | **Stop** | Read `vault/plans/C1.md`. Comment in chat until it is right |
+| 4 | You, own terminal | `python scripts/vault.py approve C1` |
+| 5 | Antigravity | `/h-build C1` (it commits per step, verifies, records, halts) |
+| 6 | You | Try it by hand. Read the diff |
+| 7 | You | `git push -u origin HEAD`, open the pull request |
+| 8 | Teammate | Reviews |
+| 9 | You | `python scripts/vault.py accept C1`, commit, push, squash-merge |
+| 10 | You | `git switch main && git pull && git tag mod/C1 && git push origin mod/C1` |
+
+After a build, Antigravity gives a preview of the next module. The full plan is written after the merge, so it is based on the code that really exists.
+
+If the review asks for fixes: `python scripts/vault.py reject C1 "reason"`, update the plan if needed, `approve` again, then `/h-build C1`.
+
+## Reviewing a plan (step 3)
+Reject it if any answer is no.
+- Can you explain each step to your teammate?
+- Is every file inside the module's scope?
+- Does every exit criterion have a command that proves it?
+- Does each step have a test that could fail?
+- Are the known gaps for this module handled?
+- Did it avoid adding things nobody asked for?
+
+Useful replies: "Split step 3, it is too big." · "What happens if this fails halfway?" · "Show the simpler option and why you rejected it." · "Explain this part to me with an example before I approve."
+
+`python scripts/vault.py next` shows your next module and skips ones still blocked.
+
+## Week 1
+| Day | A | B | C |
+|---|---|---|---|
+| 1 | Read the spec, list contract questions | Same | [[C1]] scaffold |
+| 2 to 3 | Draft contracts with C | Draft contracts with C | [[C2]] contracts, all three approve |
+| 3 to 5 | [[A1]] | [[B1]] | [[C3]], [[C4]] |
+
+Each day, 10 minutes: what merged, what is blocked, any contract change.
+
+## When something breaks
+1. `/h-debug` and give it the failing command.
+2. Read `vault/logs/` and `vault/decisions/` for why it was built that way.
+3. To undo a module: `/h-rollback <ID>`. Because merges are squashed, one module is one commit: `git revert <commit>` on a `chore/` branch, then `python scripts/vault.py reopen <ID> "reason"`.
+4. To throw away an unmerged attempt: switch to main and leave the branch behind.
+
+## Changing the rules or contracts
+Use a `chore/` branch and edit by hand. Antigravity is blocked from editing the rules, scripts, spec and module notes on purpose. A contract change needs all three approvals.
+
+## What the gate does and does not do
+It refuses Antigravity's file edits without an approved plan or outside the module's paths, and the CI check fails a pull request that strays. A shell command can still write files, and someone determined could get round both, so keep command review on and read the diff. It catches drift and mistakes, not a hostile agent.
+
+## If you are not full-time
+The estimates assume three full-time people. Around classes, expect at least twice that. P0 to P4 (the harness itself) is the part to finish first.
