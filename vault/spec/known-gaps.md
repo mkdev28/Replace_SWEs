@@ -1,15 +1,30 @@
-# Known gaps in the plan (found in review, to be confirmed by the team)
-Record the outcome of each as a decision file.
+# Open points (all PROPOSED until a decision file accepts them)
 
+Resolved by `addendum.md`: missing contracts, H14, blocked write/search/finish, denied finish, protected-path mounts, hidden tests, developer test folder.
+
+## Conflicts between Part 1 and Part 2
+| Topic | Part 1 says | Part 2 says | Proposed | Module |
+|---|---|---|---|---|
+| Orchestrator | own state machine (8) | LangGraph (H2) | LangGraph | [[M30]] |
+| Frontend | React + Vite (8) | Next.js (H2) | decide before any web UI | none yet |
+| First models | DeepSeek, MiniMax, Kimi (Q6) | Groq (H2) | test two, one through Groq | [[M05]] |
+| Sandbox network | package registries (6.6) | none (H14 H9) | none | [[M15]] |
+| Team split | by area (10) | not assigned | layer rounds in `Roadmap.md` | all |
+
+## Fixes to the addendum
 | # | Gap | Proposed fix | Module |
 |---|---|---|---|
-| 1 | H5.4 example policy has no rules for write, search or finish. Default deny would block all three. | Add explicit rules for all six tools. | [[M14]] |
-| 2 | H5.1 pseudocode: a denied finish call still reaches the done check and can complete the run. | Run the done check only when finish was allowed and executed. | [[M06]] |
-| 3 | `python` is allowed in run, so it can rewrite protected tests or make requests despite the deny list. The workspace is mounted read-write. | Mount protected paths read-only; restore them before checks. | [[M15]] [[M10]] |
-| 4 | Hidden tests (`tests_hidden`) sit where an agent with `workspace/**` read access could read them. | Keep them outside the workspace; copy in after the run. | [[M12]] |
-| 5 | Developer may edit only `src/` and `docs/`, so the "add tests" eval task cannot pass. | Allow `tests/**` except `tests/protected/**`. | [[M14]] |
-| 6 | State table has no `retrying -> suspended`, but H5.12 suspends after persistent rate limits. | Add the transition. | [[M20]] |
-| 7 | Replay needs the full model reply in each model_call event; H5.7 does not say so. | Store it. | [[M20]] [[M22]] |
-| 8 | `pip install` is allowed while the network is off. | Decide in the allowlist design. | [[M15]] |
-| 9 | Tool, ToolResult, Event, AgentConfig, run_agent are defined in sections 9 and 11.2, which are not in this repo. | Add them as `vault/spec/part1.md`. | [[M02]] [[M03]] [[M04]] |
-| 10 | H14 (open design questions) is empty, yet P0 requires decisions on it. | Paste the full H14 into the spec. | [[M02]] |
+| 1 | `run_agent(config, inputs)` has no way to pass a fake model or sandbox; H5.1 uses `ctx`. | `run_agent(config, inputs, ctx)`. | [[M02]] [[M06]] |
+| 2 | `Tool.run(args, workspace)` gives `run` no sandbox and `finish` no output model. | Pass the sandbox when building `run`; set finish `input_model` to the output model. | [[M03]] [[M10]] |
+| 3 | `complete(state, call.args)` returns a raw dict; failed finishes are not counted. | Return the validated model; count each failed check. | [[M06]] |
+| 4 | `pip install` is allowed but the network is off. | Remove it; put packages in the image. | [[M14]] [[M15]] |
+| 5 | `search` does not deny `*.pem`. | Same deny list as `read`. | [[M14]] |
+| 6 | Restoring protected paths before comparing would hide tampering. | Check the diff first, then restore. | [[M10]] [[M15]] |
+| 7 | A `conftest.py` in `tests/dev` can change which other tests run. | Run protected and hidden tests in a separate pytest call that does not load `tests/dev`. | [[M10]] |
+| 8 | Hidden test output must not reach the model. | Run hidden checks only after the run ends. | [[M12]] [[M23]] |
+| 9 | State table has no `retrying -> suspended`. | Add it. | [[M20]] |
+| 10 | Replay needs the full model reply in each event. | Store it. | [[M20]] [[M22]] |
+| 11 | H14 H2 gives no actual Python version or package manager. | Python 3.12, pip with venv. | [[M01]] |
+
+## Not covered by M01 to M36
+QA, Reviewer and DevOps agents, the domain pack, the web UI, deploy and change requests (Part 1, section 12). Plan these after the pipeline works.

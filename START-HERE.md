@@ -25,8 +25,8 @@ Review ring: B reviews A, C reviews B, A reviews C.
 - For one slice per round that you most want to learn, write the core function yourself and use Antigravity only to review it.
 
 ## Before week 1 (together)
-- [ ] Add your Part 1 (sections 9, 11.2, 12, 6.5, 6.6) as `vault/spec/part1.md`
-- [ ] Paste the full H14 into `vault/spec/harness-plan.md`
+- [ ] Read `vault/spec/known-gaps.md` and write a decision file for each conflict
+- [ ] Agree Python version and package manager (proposed: 3.12, pip with venv)
 - [ ] Pick who is A, B, C
 - [ ] Get a model API key with a spending limit (never open billing)
 

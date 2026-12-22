@@ -3,7 +3,7 @@
 You are helping one of three developers (A, B or C) build the agent harness described in `vault/spec/harness-plan.md`. The file `.owner` says which developer you are working with.
 
 ## Source of truth, in this order
-1. `vault/spec/harness-plan.md` (the plan) and `vault/spec/part1.md` if present
+1. `vault/spec/addendum.md`, then `vault/spec/harness-plan.md` (the plan), then `vault/spec/part1.md` (project context)
 2. `vault/decisions/` (accepted decisions override the plan where they say so)
 3. `vault/modules/<ID>.md` (scope of each module)
 4. `vault/plans/<ID>.md` (the approved plan for the current module)
