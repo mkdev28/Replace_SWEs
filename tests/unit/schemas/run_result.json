@@ -1,0 +1,15 @@
+{
+  "run_id": "run_001",
+  "status": "completed",
+  "output": {
+    "summary": "Fixed off-by-one pagination slice",
+    "files_changed": ["src/pagination.py"]
+  },
+  "usage": {
+    "input_tokens": 4200,
+    "output_tokens": 980,
+    "cost_usd": 0.0081
+  },
+  "steps": 4,
+  "reason": ""
+}

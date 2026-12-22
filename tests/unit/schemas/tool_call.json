@@ -1,0 +1,9 @@
+{
+  "id": "call_001",
+  "name": "read",
+  "args": {
+    "path": "src/app.py",
+    "start_line": 1,
+    "end_line": 50
+  }
+}
