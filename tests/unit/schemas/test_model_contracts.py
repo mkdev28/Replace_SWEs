@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from backend.schemas.model import ModelAdapter, ModelReply, ToolCall, Usage
+from backend.schemas.run import RunAgentFn, RunResult
 
 EXAMPLES_DIR = Path(__file__).parent
 
@@ -50,3 +51,28 @@ def test_model_adapter_protocol() -> None:
     assert isinstance(adapter, ModelAdapter)
     reply = adapter.call([], [], model="fake", max_tokens=100)
     assert reply.text == "ok"
+
+
+def _fake_run_agent(config: object, inputs: dict, ctx: object) -> RunResult:
+    return RunResult(
+        run_id="run_fake",
+        status="completed",
+        output={"ok": True},
+        usage=Usage(input_tokens=10, output_tokens=5),
+        steps=1,
+    )
+
+
+def test_run_result_example_validates() -> None:
+    raw = (EXAMPLES_DIR / "run_result.json").read_text(encoding="utf-8")
+    obj = RunResult.model_validate_json(raw)
+    assert obj.run_id == "run_001"
+    assert obj.status == "completed"
+    assert obj.steps == 4
+    assert obj.usage.input_tokens == 4200
+
+
+def test_run_agent_protocol() -> None:
+    assert isinstance(_fake_run_agent, RunAgentFn)
+    result = _fake_run_agent({}, {"task": "fix"}, {})
+    assert result.status == "completed"
