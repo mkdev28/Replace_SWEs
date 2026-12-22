@@ -1,4 +1,4 @@
 # State: developer A
-- Current module: M02 (ready for review)
-- Next action: Push `mod/M02-model-contracts`, open PR, `/h-teach M02`, get B and C's review, then `python scripts/vault.py accept M02`. After merge, `/h-plan M05`.
-- Blocked on: nothing (M05 depends on M02).
+- Current module: M05 (ready for review)
+- Next action: Run one manual real call to confirm `Usage`, push `mod/M05-model-adapters`, open PR, `/h-teach M05`, get B's review, then `python scripts/vault.py accept M05`.
+- Blocked on: M08 (next A module) depends on B's M03 (`Tool`, `ToolResult`).
