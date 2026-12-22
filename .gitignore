@@ -1,0 +1,7 @@
+.owner
+.env
+__pycache__/
+*.pyc
+.venv/
+vault/Board.md
+vault/.obsidian/workspace*.json
