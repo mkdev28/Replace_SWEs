@@ -1,0 +1,18 @@
+{
+  "name": "developer",
+  "model": {
+    "primary": "cheap-coder",
+    "escalate_to": "strong-planner"
+  },
+  "prompt": "prompts/developer.md",
+  "tools": ["read", "write", "edit", "search", "run", "finish"],
+  "permissions": "policies/developer.yaml",
+  "limits": {
+    "max_steps": 30,
+    "token_cap": 200000,
+    "wall_seconds": 900,
+    "failed_finishes": 3
+  },
+  "checks": ["build", "lint", "tests"],
+  "output_model": "RunResult"
+}
