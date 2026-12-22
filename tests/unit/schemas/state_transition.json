@@ -1,0 +1,4 @@
+{
+  "from_state": "running",
+  "to_state": "waiting_for_tool"
+}

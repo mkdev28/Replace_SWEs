@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -9,6 +10,15 @@ from backend.schemas.state import (
     StateTransition,
     is_valid_transition,
 )
+
+EXAMPLES_DIR = Path(__file__).parent
+
+
+def test_state_transition_example_json_validates() -> None:
+    raw = (EXAMPLES_DIR / "state_transition.json").read_text(encoding="utf-8")
+    transition = StateTransition.model_validate_json(raw)
+    assert transition.from_state is RunState.RUNNING
+    assert transition.to_state is RunState.WAITING_FOR_TOOL
 
 
 def test_all_nine_states_have_transition_entries() -> None:

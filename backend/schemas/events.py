@@ -1,4 +1,3 @@
-from datetime import datetime
 from enum import StrEnum
 from typing import Any
 
@@ -26,7 +25,7 @@ class Event(BaseModel):
 
     run_id: str = Field(min_length=1)
     step: int = Field(ge=0)
-    timestamp: datetime
+    ts: str = Field(min_length=1)
     project_id: str = Field(min_length=1)
     kind: EventKind
     data: dict[str, Any] = Field(default_factory=dict)
