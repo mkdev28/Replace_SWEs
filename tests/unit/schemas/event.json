@@ -1,0 +1,13 @@
+{
+  "run_id": "run-001",
+  "step": 1,
+  "ts": "2026-12-22T07:30:00Z",
+  "project_id": "proj-1",
+  "kind": "tool_call",
+  "data": {
+    "tool": "read",
+    "args": {
+      "path": "src/app.py"
+    }
+  }
+}

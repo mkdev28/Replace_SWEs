@@ -40,7 +40,7 @@ def test_invalid_agent_limits_fail_clearly(tmp_path: Path) -> None:
         json.dumps(
             {
                 "name": "developer",
-                "model": {"primary": "cheap-coder"},
+                "model": "cheap-coder",
                 "prompt": "prompts/developer.md",
                 "tools": ["read"],
                 "permissions": "policies/developer.yaml",
@@ -72,7 +72,7 @@ def test_unknown_model_alias_fails_clearly(tmp_path: Path) -> None:
         json.dumps(
             {
                 "name": "developer",
-                "model": {"primary": "nonexistent-alias"},
+                "model": "nonexistent-alias",
                 "prompt": "prompt.md",
                 "tools": ["read"],
                 "permissions": "policies/developer.yaml",
@@ -102,7 +102,7 @@ def test_missing_prompt_file_fails_clearly(tmp_path: Path) -> None:
         json.dumps(
             {
                 "name": "developer",
-                "model": {"primary": "cheap-coder"},
+                "model": "cheap-coder",
                 "prompt": "does_not_exist.md",
                 "tools": ["read"],
                 "permissions": "policies/developer.yaml",

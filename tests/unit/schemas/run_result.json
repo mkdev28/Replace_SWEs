@@ -1,15 +1,11 @@
 {
+  "task_id": "task_001",
+  "status": "done",
+  "branch": "mod/task-001",
+  "commit": "abc1234",
+  "changed_files": ["src/pagination.py"],
+  "summary": "Fixed off-by-one pagination slice",
+  "tokens_used": 5180,
   "run_id": "run_001",
-  "status": "completed",
-  "output": {
-    "summary": "Fixed off-by-one pagination slice",
-    "files_changed": ["src/pagination.py"]
-  },
-  "usage": {
-    "input_tokens": 4200,
-    "output_tokens": 980,
-    "cost_usd": 0.0081
-  },
-  "steps": 4,
   "reason": ""
 }

@@ -1,30 +1,49 @@
+from dataclasses import dataclass
 from typing import Any, Literal, Protocol, runtime_checkable
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from backend.schemas.model import Usage
+from backend.schemas.config import AgentConfig
+from backend.schemas.model import ModelAdapter
+from backend.schemas.policy import Policy
+from backend.schemas.sandbox import Sandbox
 
-TerminalRunStatus = Literal["completed", "suspended", "failed", "cancelled"]
+TerminalRunStatus = Literal["done", "blocked", "failed"]
 
 
 class RunResult(BaseModel):
-    """Outcome returned by run_agent when a run finishes or stops."""
+    """Outcome returned by run_agent when a run finishes or stops (ADR-B002)."""
 
-    run_id: str
+    task_id: str
     status: TerminalRunStatus
-    output: dict[str, Any] | None = None
-    usage: Usage
-    steps: int = 0
+    branch: str = ""
+    commit: str | None = None
+    changed_files: list[str] = Field(default_factory=list)
+    summary: str = ""
+    tokens_used: int = 0
+    run_id: str
     reason: str = ""
+
+
+@dataclass
+class RunContext:
+    """Injected runtime dependencies for a single agent run (ADR-B002)."""
+
+    model: ModelAdapter
+    tools: Any
+    policy: Policy
+    sandbox: Sandbox | None = None
+    events: Any = None
+    approvals: Any = None
 
 
 @runtime_checkable
 class RunAgentFn(Protocol):
-    """Callable contract for running a single agent loop (H5.1)."""
+    """Callable contract for running a single agent loop (H5.1, ADR-B002)."""
 
     def __call__(
         self,
-        config: Any,
-        inputs: dict[str, Any],
-        ctx: Any,
+        config: AgentConfig,
+        inputs: BaseModel,
+        ctx: RunContext,
     ) -> RunResult: ...
