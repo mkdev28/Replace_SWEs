@@ -1,0 +1,62 @@
+from pydantic import BaseModel, Field
+
+from backend.harness.context.trim import trim_output
+from backend.schemas.sandbox import ExecResult, Sandbox
+from backend.schemas.tool import ToolResult
+
+
+class RunInput(BaseModel):
+    """Input arguments for the run tool."""
+
+    cmd: list[str] = Field(min_length=1, description="Command and arguments to execute.")
+    timeout_s: int = Field(default=30, ge=1, le=300)
+
+
+def _format_exec_output(
+    res: ExecResult,
+    *,
+    head_chars: int,
+    tail_chars: int,
+) -> str:
+    parts: list[str] = []
+    if res.stdout:
+        parts.append(res.stdout.rstrip("\n"))
+    if res.stderr:
+        parts.append(f"[stderr]\n{res.stderr.rstrip('\n')}")
+    combined = "\n".join(parts) if parts else "(no output)"
+    trimmed = trim_output(combined, head_chars=head_chars, tail_chars=tail_chars)
+    if res.timed_out:
+        return f"Command timed out.\n{trimmed}"
+    if res.exit_code != 0:
+        return f"Exit code {res.exit_code}.\n{trimmed}"
+    return trimmed
+
+
+class RunTool:
+    """Execute a command inside the configured Sandbox with bounded output."""
+
+    name = "run"
+    description = "Run a command in the workspace sandbox with a timeout."
+    input_model = RunInput
+
+    def __init__(
+        self,
+        sandbox: Sandbox,
+        *,
+        head_chars: int = 2000,
+        tail_chars: int = 2000,
+    ) -> None:
+        self._sandbox = sandbox
+        self._head_chars = head_chars
+        self._tail_chars = tail_chars
+
+    def run(self, args: BaseModel, workspace: str) -> ToolResult:
+        assert isinstance(args, RunInput)
+        res = self._sandbox.exec(args.cmd, args.timeout_s)
+        ok = res.exit_code == 0 and not res.timed_out
+        output = _format_exec_output(
+            res,
+            head_chars=self._head_chars,
+            tail_chars=self._tail_chars,
+        )
+        return ToolResult(ok=ok, output=output)
