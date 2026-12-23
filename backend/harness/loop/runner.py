@@ -2,10 +2,12 @@ import json
 import time
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from backend.harness.context.trim import trim_output
 from backend.harness.loop.limits import check_limits, remaining_max_tokens
 from backend.harness.loop.state import LoopState
 from backend.harness.tools.dispatcher import Dispatcher
@@ -19,6 +21,15 @@ from backend.schemas.tool import Tool, ToolResult
 CheckRunner = Callable[[list[str], Sandbox | None], list[CheckResult]]
 
 NUDGE_MESSAGE = "Call a tool, or call finish."
+
+
+def _load_system_prompt(config: AgentConfig) -> str:
+    prompt_path = Path(config.prompt)
+    if prompt_path.is_file():
+        text = prompt_path.read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    return f"Agent: {config.name}"
 
 
 def _emit(events: Any, kind: str, data: dict[str, Any]) -> None:
@@ -194,12 +205,18 @@ def _handle_reply_tools(
             except Exception as exc:  # noqa: BLE001 - fatal tool boundary
                 return _failed(state, f"Tool '{call.name}' crashed: {exc}")
 
+        if result.ok and call.name in {"write", "edit"}:
+            changed_path = call.args.get("path")
+            if isinstance(changed_path, str) and changed_path and changed_path not in state.changed_files:
+                state.changed_files.append(changed_path)
+
+        trimmed_output = trim_output(result.output)
         state.messages.append(
             {
                 "role": "tool",
                 "tool_call_id": call.id,
                 "name": call.name,
-                "content": result.output,
+                "content": trimmed_output,
             }
         )
         _emit(ctx.events, "tool_result", {"call": call.name, "ok": result.ok})
@@ -272,7 +289,7 @@ def run_agent(
         task_id=task_id,
         started_at=clock(),
         messages=[
-            {"role": "system", "content": f"Agent: {config.name}"},
+            {"role": "system", "content": _load_system_prompt(config)},
             {"role": "user", "content": json.dumps(inputs.model_dump())},
         ],
     )
@@ -307,7 +324,17 @@ def run_agent(
         except Exception as exc:  # noqa: BLE001 - fatal model boundary
             return _failed(state, f"Model call failed: {exc}")
         state.record_usage(reply.usage)
-        _emit(ctx.events, "model_call", {"step": state.steps})
+        _emit(
+            ctx.events,
+            "model_call",
+            {
+                "step": state.steps,
+                "model": config.model,
+                "input_tokens": reply.usage.input_tokens,
+                "output_tokens": reply.usage.output_tokens,
+                "cost_usd": reply.usage.cost_usd,
+            },
+        )
 
         if not reply.tool_calls:
             state.nudges += 1

@@ -8,6 +8,14 @@
     "llama-3.3-70b-versatile": {
       "input_per_1m_usd": 0.59,
       "output_per_1m_usd": 0.79
+    },
+    "openai/gpt-oss-20b": {
+      "input_per_1m_usd": 0.075,
+      "output_per_1m_usd": 0.30
+    },
+    "openai/gpt-oss-120b": {
+      "input_per_1m_usd": 0.15,
+      "output_per_1m_usd": 0.60
     }
   }
 }
