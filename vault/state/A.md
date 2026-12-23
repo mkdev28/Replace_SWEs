@@ -1,4 +1,4 @@
 # State: developer A
-- Current module: M08 (ready for review)
-- Next action: Push `mod/M08-tool-registry`, open PR, `/h-teach M08`, get B's review, then `python scripts/vault.py accept M08`.
-- Blocked on: M11 (next A module) depends on B's M06 (Agent loop).
+- Current module: M11 (ready for review)
+- Next action: Push `mod/M11-terminal-runner`, open PR, `/h-teach M11`, get B's review, then `python scripts/vault.py accept M11`. After merge, `/h-plan M15`.
+- Blocked on: nothing (`M15` depends on `M03` and `M10`, both `done`).
