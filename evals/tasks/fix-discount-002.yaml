@@ -1,0 +1,11 @@
+{
+  "id": "fix-discount-002",
+  "repo": "evals/repos/discount-rounding",
+  "instruction": "apply_discount subtracts cents instead of a percentage. Fix it and keep 2-decimal rounding.",
+  "checks": ["pytest -q"],
+  "hidden_checks": ["pytest -q tests_hidden"],
+  "limits": {
+    "max_steps": 25,
+    "token_cap": 150000
+  }
+}

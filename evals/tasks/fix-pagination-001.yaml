@@ -1,0 +1,11 @@
+{
+  "id": "fix-pagination-001",
+  "repo": "evals/repos/pagination-bug",
+  "instruction": "The list endpoint skips the last item. Fix it.",
+  "checks": ["pytest -q"],
+  "hidden_checks": ["pytest -q tests_hidden"],
+  "limits": {
+    "max_steps": 25,
+    "token_cap": 150000
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "id": "fix-cache-003",
+  "repo": "evals/repos/ttl-cache",
+  "instruction": "TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.",
+  "checks": ["pytest -q"],
+  "hidden_checks": ["pytest -q tests_hidden"],
+  "limits": {
+    "max_steps": 25,
+    "token_cap": 150000
+  }
+}
