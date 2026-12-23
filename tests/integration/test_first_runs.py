@@ -345,6 +345,44 @@ def test_first_runs_cli_fake_both_models(
     assert "Summary [strong-planner]: solved=3/3" in output
 
 
+def test_default_raw_http_sets_custom_user_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    import urllib.request
+
+    from backend.harness.loop.first_runs import _default_raw_http
+
+    captured_headers: dict[str, str] = {}
+
+    class _FakeResp:
+        status = 200
+
+        def __init__(self) -> None:
+            self.headers = {"Content-Type": "application/json"}
+
+        def read(self) -> bytes:
+            return b'{"ok": true}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    def _fake_urlopen(req, timeout=60.0):
+        captured_headers.update({k.lower(): v for k, v in req.header_items()})
+        return _FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _fake_urlopen)
+    status, _headers, body = _default_raw_http(
+        "https://api.groq.com/openai/v1/chat/completions",
+        {"Authorization": "Bearer test", "Content-Type": "application/json"},
+        {"model": "openai/gpt-oss-20b"},
+        10.0,
+    )
+    assert status == 200
+    assert body == '{"ok": true}'
+    assert captured_headers["user-agent"] == "replace-swes-harness/0.1"
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_REAL_MODEL") != "1" or not os.environ.get("GROQ_API_KEY"),
     reason="Opt-in real-model test: set RUN_REAL_MODEL=1 and GROQ_API_KEY to run.",
