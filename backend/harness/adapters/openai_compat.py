@@ -151,6 +151,7 @@ class OpenAICompatibleAdapter:
         }
         if tools:
             payload["tools"] = tools
+            payload["tool_choice"] = "auto"
 
         for attempt in range(self._max_retries + 1):
             try:
@@ -169,7 +170,7 @@ class OpenAICompatibleAdapter:
                 )
 
             if status >= 400:
-                raise AdapterError(f"Model API error HTTP {status}: {body[:200]}")
+                raise AdapterError(f"Model API error HTTP {status}: {body[:600]}")
 
             return _parse_reply(body, model=model, prices=self._prices)
 

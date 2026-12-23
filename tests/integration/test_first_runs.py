@@ -651,6 +651,10 @@ def test_tool_result_logs_sanitized_args_output_and_failure_details(
     assert "tests_hidden" not in log_text
 
     events = read_events(res.log_path)
+    model_events = [e for e in events if e.kind == EventKind.MODEL_CALL]
+    assert len(model_events) == 1
+    assert model_events[0].data["tool_calls"][0]["name"] == "run"
+    assert model_events[0].data["tool_calls"][0]["args"]["api_key"] == "***"
     tool_events = [e for e in events if e.kind == EventKind.TOOL_RESULT]
     assert len(tool_events) == 1
     assert tool_events[0].data["call"] == "run"
@@ -658,6 +662,96 @@ def test_tool_result_logs_sanitized_args_output_and_failure_details(
     assert tool_events[0].data["args"]["cmd"] == ["pytest", "-q"]
     assert tool_events[0].data["args"]["api_key"] == "***"
     assert "Exit code 1." in tool_events[0].data["output"]
+    assert events[-1].kind == EventKind.ERROR
+    assert events[-1].data["changed_files"] == []
+
+
+def test_task_message_envelope_and_unknown_tool_repair(tmp_path: Path) -> None:
+    from backend.harness.loop.first_runs import _ToolValidationRepairAdapter
+
+    # 1. Task message carries checks, limits, and structured-tool-call contract
+    adapter = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="c1", name="read", args={"path": "."})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
+        ]
+    )
+    run_eval_task("fix-pagination-001", adapter=adapter, log_dir=tmp_path / "logs")
+    user_msg = adapter.calls[0].messages[1]["content"]
+    assert "Checks on finish: pytest -q" in user_msg
+    assert "Limits: max_steps=25" in user_msg
+    assert "structured tool calls" in user_msg
+
+    # 2. Unknown tool error dynamically lists real tool names from `tools`
+    seen: list[list[dict[str, object]]] = []
+
+    def _transport(url, headers, payload, timeout_s):
+        seen.append(list(payload["messages"]))
+        if len(seen) == 1:
+            return (
+                400,
+                json.dumps(
+                    {
+                        "error": {
+                            "message": (
+                                "Tool call validation failed: attempted to call tool "
+                                "'some_unknown_tool' which was not in request.tools"
+                            ),
+                            "type": "invalid_request_error",
+                            "code": "tool_use_failed",
+                        }
+                    }
+                ),
+            )
+        return (
+            200,
+            json.dumps(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {"name": "read", "arguments": '{"path": "."}'},
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                }
+            ),
+        )
+
+    repair_adapter = _ToolValidationRepairAdapter(
+        OpenAICompatibleAdapter(
+            base_url="https://api.groq.com/openai/v1",
+            api_key="test-key",
+            max_retries=0,
+            transport=_transport,
+        )
+    )
+    tools = [
+        {"type": "function", "function": {"name": "alpha_tool"}},
+        {"type": "function", "function": {"name": "beta_tool"}},
+    ]
+    repair_adapter.call(
+        [{"role": "user", "content": "go"}],
+        tools,
+        model="any-model",
+        max_tokens=64,
+    )
+    assert len(seen) == 2
+    feedback = str(seen[1][-1]["content"])
+    assert "some_unknown_tool" in feedback
+    assert "alpha_tool, beta_tool" in feedback
 
 
 @pytest.mark.skipif(

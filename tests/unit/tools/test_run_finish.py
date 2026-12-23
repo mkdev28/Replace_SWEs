@@ -80,6 +80,11 @@ def test_finish_tool_uses_configured_output_model(tmp_path: Path) -> None:
     assert bad.ok is False
     assert "Invalid arguments for 'finish'" in bad.output
 
+    finish_desc = FinishTool(output_model=CustomOutput).description
+    assert "REQUIRED" in finish_desc
+    assert "checks" in finish_desc.lower()
+    assert "plain text" in finish_desc.lower()
+
 
 class _RecordingSandbox:
     def __init__(self) -> None:

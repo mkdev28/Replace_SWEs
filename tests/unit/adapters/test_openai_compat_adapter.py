@@ -70,6 +70,7 @@ def test_openai_compat_parses_text_and_calculates_cost() -> None:
     assert captured[0][0] == "https://api.groq.com/openai/v1/chat/completions"
     assert captured[0][1]["temperature"] == 0.0
     assert "tools" not in captured[0][1]
+    assert "tool_choice" not in captured[0][1]
     assert reply.text == "fixed it"
     assert reply.usage.input_tokens == 1_000_000
     assert reply.usage.output_tokens == 500_000
@@ -77,9 +78,12 @@ def test_openai_compat_parses_text_and_calculates_cost() -> None:
 
 
 def test_openai_compat_parses_tool_calls() -> None:
+    captured_payloads: list[dict[str, Any]] = []
+
     def transport(
         url: str, headers: dict[str, str], payload: dict[str, Any], timeout_s: float
     ) -> tuple[int, str]:
+        captured_payloads.append(payload)
         return _ok_response(
             tool_calls=[
                 {
@@ -108,6 +112,7 @@ def test_openai_compat_parses_tool_calls() -> None:
     )
 
     assert len(reply.tool_calls) == 1
+    assert captured_payloads[0]["tool_choice"] == "auto"
     assert reply.tool_calls[0].id == "call_1"
     assert reply.tool_calls[0].name == "read"
     assert reply.tool_calls[0].args == {"path": "app.py"}

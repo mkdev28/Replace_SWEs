@@ -8,7 +8,11 @@ class FinishTool:
     """Signal task completion with a validated output model (H5.3, known-gap #2)."""
 
     name = "finish"
-    description = "Finish the task with the structured output object."
+    description = (
+        "REQUIRED to complete the task: call this tool with the structured output "
+        "matching its schema. Triggers verification checks; plain text replies "
+        "do not finish the task."
+    )
 
     def __init__(self, output_model: type[BaseModel] = RunResult) -> None:
         self.input_model = output_model

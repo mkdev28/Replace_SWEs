@@ -20,7 +20,34 @@ from backend.schemas.tool import Tool, ToolResult
 
 CheckRunner = Callable[[list[str], Sandbox | None], list[CheckResult]]
 
-NUDGE_MESSAGE = "Call a tool, or call finish."
+NUDGE_MESSAGE = (
+    "No tool call received. Respond with a structured tool call from the available tools "
+    "(plain text replies do not execute actions or complete the task)."
+)
+
+
+def _format_task_message(config: AgentConfig, inputs: BaseModel) -> str:
+    """Build a compact, deterministic task envelope sent once at step 0."""
+    data = inputs.model_dump()
+    if "instruction" in data:
+        task_id = data.get("task_id", "")
+        header = (
+            f"Task (id: {task_id}): {data['instruction']}"
+            if task_id
+            else f"Task: {data['instruction']}"
+        )
+    else:
+        header = f"Task: {json.dumps(data)}"
+    checks = ", ".join(config.checks) if config.checks else "none"
+    limits = config.limits
+    return (
+        f"{header}\n"
+        f"Checks on finish: {checks}\n"
+        f"Limits: max_steps={limits.max_steps}, token_cap={limits.token_cap}, "
+        f"wall_seconds={limits.wall_seconds}\n"
+        "Protocol: act and finish only via structured tool calls "
+        "(plain text does not execute actions or complete the task)."
+    )
 
 
 _SECRET_KEY_PARTS = ("api_key", "token", "secret", "password", "authorization")
@@ -163,6 +190,14 @@ def _evaluate_finish(
             msg = f"finish output validation failed: {exc}"
             state.record_error(msg)
             state.messages.append({"role": "user", "content": msg})
+            _emit(
+                ctx.events,
+                "error",
+                {
+                    "stage": "finish_validation",
+                    "error": trim_output(msg, head_chars=400, tail_chars=400),
+                },
+            )
             return None
 
     checks: list[CheckResult] = []
@@ -175,6 +210,14 @@ def _evaluate_finish(
             msg = f"finish checks failed: {details}"
             state.record_error(msg)
             state.messages.append({"role": "user", "content": msg})
+            _emit(
+                ctx.events,
+                "error",
+                {
+                    "stage": "finish_checks",
+                    "error": trim_output(msg, head_chars=400, tail_chars=400),
+                },
+            )
             return None
 
     base_summary = str(call.args.get("summary", result.output)).strip()
@@ -337,7 +380,7 @@ def run_agent(
         started_at=clock(),
         messages=[
             {"role": "system", "content": _load_system_prompt(config)},
-            {"role": "user", "content": json.dumps(inputs.model_dump())},
+            {"role": "user", "content": _format_task_message(config, inputs)},
         ],
     )
     schemas = _tool_schemas(ctx.tools, config.tools)
@@ -380,6 +423,17 @@ def run_agent(
         }
         if reply.text:
             model_event["text"] = trim_output(reply.text, head_chars=300, tail_chars=200)
+        if reply.stop_reason:
+            model_event["stop_reason"] = reply.stop_reason
+        if reply.tool_calls:
+            model_event["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "name": tc.name,
+                    "args": _sanitize_tool_args(tc.args),
+                }
+                for tc in reply.tool_calls
+            ]
         _emit(ctx.events, "model_call", model_event)
 
         if not reply.tool_calls:

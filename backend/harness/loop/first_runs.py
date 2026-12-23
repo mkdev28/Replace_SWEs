@@ -131,10 +131,41 @@ _TOOL_VALIDATION_RE = re.compile(
     r"(?:errors:\s*\[(?P<errors_bracket>.+?)\]|(?P<errors_plain>[^\"{}]+))",
     re.IGNORECASE,
 )
+_UNKNOWN_TOOL_RE = re.compile(
+    r"attempted to call tool ['\"]?(?P<tool>[^'\"\s]+)['\"]?",
+    re.IGNORECASE,
+)
 
 
-def _format_tool_validation_feedback(msg: str) -> str:
+def _extract_tool_names(tools: list[dict[str, Any]] | None) -> list[str]:
+    names: list[str] = []
+    for entry in tools or []:
+        fn = entry.get("function") if isinstance(entry, dict) else None
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if isinstance(name, str) and name:
+            names.append(name)
+    return names
+
+
+def _format_tool_validation_feedback(
+    msg: str,
+    tools: list[dict[str, Any]] | None = None,
+) -> str:
     """Build targeted feedback from provider-side tool-schema validation errors."""
+    unknown_match = _UNKNOWN_TOOL_RE.search(msg)
+    if unknown_match:
+        bad_tool = unknown_match.group("tool")
+        available = _extract_tool_names(tools)
+        available_note = (
+            f" Available tools: {', '.join(available)}."
+            if available
+            else ""
+        )
+        return (
+            f"Tool '{bad_tool}' is not available.{available_note} "
+            "Respond with a valid structured tool call."
+        )
+
     match = _TOOL_VALIDATION_RE.search(msg)
     if match:
         tool = match.group("tool")
@@ -195,7 +226,7 @@ class _ToolValidationRepairAdapter:
                     *current_messages,
                     {
                         "role": "user",
-                        "content": _format_tool_validation_feedback(msg),
+                        "content": _format_tool_validation_feedback(msg, tools),
                     },
                 ]
         raise AdapterError("Tool validation repair loop exited unexpectedly.")
@@ -566,6 +597,7 @@ def run_eval_task(
             "total_tokens": meter.total_tokens,
             "cost_usd": meter.total_cost_usd,
             "cost_inr": meter.total_cost_inr,
+            "changed_files": run_result.changed_files,
             "reason": run_result.reason,
         },
     )
