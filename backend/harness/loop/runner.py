@@ -23,6 +23,22 @@ CheckRunner = Callable[[list[str], Sandbox | None], list[CheckResult]]
 NUDGE_MESSAGE = "Call a tool, or call finish."
 
 
+_SECRET_KEY_PARTS = ("api_key", "token", "secret", "password", "authorization")
+
+
+def _sanitize_tool_args(args: dict[str, Any]) -> dict[str, Any]:
+    sanitized: dict[str, Any] = {}
+    for key, value in args.items():
+        lower_key = str(key).lower()
+        if any(part in lower_key for part in _SECRET_KEY_PARTS):
+            sanitized[key] = "***"
+        elif isinstance(value, str):
+            sanitized[key] = trim_output(value, head_chars=200, tail_chars=200)
+        else:
+            sanitized[key] = value
+    return sanitized
+
+
 def _load_system_prompt(config: AgentConfig) -> str:
     prompt_path = Path(config.prompt)
     if prompt_path.is_file():
@@ -97,13 +113,17 @@ def _request_approval(approvals: Any, call: ToolCall) -> ToolResult:
 
 
 def _blocked(state: LoopState, reason: str) -> RunResult:
+    full_reason = reason
+    if state.last_error and state.last_error not in reason:
+        trimmed_err = trim_output(state.last_error, head_chars=200, tail_chars=200)
+        full_reason = f"{reason} | last_error: {trimmed_err}"
     return RunResult(
         task_id=state.task_id,
         status="blocked",
         changed_files=list(state.changed_files),
         tokens_used=state.total_tokens,
         run_id=state.run_id,
-        reason=reason,
+        reason=full_reason,
     )
 
 
@@ -237,7 +257,16 @@ def _handle_reply_tools(
                 "content": trimmed_output,
             }
         )
-        _emit(ctx.events, "tool_result", {"call": call.name, "ok": result.ok})
+        _emit(
+            ctx.events,
+            "tool_result",
+            {
+                "call": call.name,
+                "ok": result.ok,
+                "args": _sanitize_tool_args(call.args),
+                "output": trim_output(result.output, head_chars=400, tail_chars=400),
+            },
+        )
 
         if call.name == "finish":
             if result.ok:
@@ -342,17 +371,16 @@ def run_agent(
         except Exception as exc:  # noqa: BLE001 - fatal model boundary
             return _failed(state, f"Model call failed: {exc}")
         state.record_usage(reply.usage)
-        _emit(
-            ctx.events,
-            "model_call",
-            {
-                "step": state.steps,
-                "model": config.model,
-                "input_tokens": reply.usage.input_tokens,
-                "output_tokens": reply.usage.output_tokens,
-                "cost_usd": reply.usage.cost_usd,
-            },
-        )
+        model_event: dict[str, Any] = {
+            "step": state.steps,
+            "model": config.model,
+            "input_tokens": reply.usage.input_tokens,
+            "output_tokens": reply.usage.output_tokens,
+            "cost_usd": reply.usage.cost_usd,
+        }
+        if reply.text:
+            model_event["text"] = trim_output(reply.text, head_chars=300, tail_chars=200)
+        _emit(ctx.events, "model_call", model_event)
 
         if not reply.tool_calls:
             state.nudges += 1

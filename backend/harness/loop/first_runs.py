@@ -23,7 +23,7 @@ from backend.harness.adapters.openai_compat import (
 from backend.harness.checks.runner import CheckSpec, run_checks
 from backend.harness.cli import CliFinishOutput, TaskInput
 from backend.harness.config import _parse_config_file, load_agent_config
-from backend.harness.events.jsonl import JsonlEventLogger
+from backend.harness.events.jsonl import JsonlEventLogger, read_events
 from backend.harness.loop.runner import run_agent
 from backend.harness.sandbox.local import LocalSandbox
 from backend.harness.tools import (
@@ -88,6 +88,7 @@ class FirstRunResult(BaseModel):
     duration_s: float
     log_path: str
     reason: str = ""
+    last_model_message: str = ""
 
 
 class ModelComparison(BaseModel):
@@ -542,6 +543,12 @@ def run_eval_task(
     )
 
     passed = run_result.status == "done" and visible_passed and hidden_passed
+    last_model_message = ""
+    for event in reversed(read_events(log_path)):
+        if event.kind == EventKind.MODEL_CALL and event.data.get("text"):
+            last_model_message = str(event.data["text"])
+            break
+
     return FirstRunResult(
         task_id=task.id,
         model_alias=model_alias,
@@ -559,6 +566,7 @@ def run_eval_task(
         duration_s=time.monotonic() - started,
         log_path=str(log_path),
         reason=run_result.reason,
+        last_model_message=last_model_message,
     )
 
 
@@ -665,6 +673,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None) -> int:
                 all_passed = False
                 if res.reason:
                     print(f"  reason: {res.reason}", file=out)
+                if res.last_model_message:
+                    print(f"  model_message: {res.last_model_message}", file=out)
 
         solved = sum(1 for r in results if r.passed)
         total_cost = format_cost(

@@ -518,6 +518,46 @@ def test_tool_validation_400_retries_with_feedback() -> None:
     assert reply.tool_calls[0].name == "read"
 
 
+def test_tool_result_logs_sanitized_args_output_and_failure_details(
+    tmp_path: Path,
+) -> None:
+    adapter = FakeModelAdapter(
+        [
+            ModelReply(
+                text="Running pytest to check the pagination bug.",
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="run",
+                        args={"cmd": ["pytest", "-q"], "api_key": "secret-should-redact"},
+                    )
+                ],
+                usage=Usage(input_tokens=15, output_tokens=10),
+            ),
+        ]
+    )
+    res = run_eval_task(
+        "fix-pagination-001",
+        adapter=adapter,
+        log_dir=tmp_path / "logs",
+    )
+    assert res.passed is False
+    assert res.last_model_message == "Running pytest to check the pagination bug."
+
+    log_text = Path(res.log_path).read_text(encoding="utf-8")
+    assert "secret-should-redact" not in log_text
+    assert "tests_hidden" not in log_text
+
+    events = read_events(res.log_path)
+    tool_events = [e for e in events if e.kind == EventKind.TOOL_RESULT]
+    assert len(tool_events) == 1
+    assert tool_events[0].data["call"] == "run"
+    assert tool_events[0].data["ok"] is False
+    assert tool_events[0].data["args"]["cmd"] == ["pytest", "-q"]
+    assert tool_events[0].data["args"]["api_key"] == "***"
+    assert "Exit code 1." in tool_events[0].data["output"]
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_REAL_MODEL") != "1" or not os.environ.get("GROQ_API_KEY"),
     reason="Opt-in real-model test: set RUN_REAL_MODEL=1 and GROQ_API_KEY to run.",
