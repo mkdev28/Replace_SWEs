@@ -1,0 +1,332 @@
+import json
+import time
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+from pydantic import BaseModel, ValidationError
+
+from backend.harness.loop.limits import check_limits, remaining_max_tokens
+from backend.harness.loop.state import LoopState
+from backend.harness.tools.dispatcher import Dispatcher
+from backend.harness.tools.registry import ToolRegistry
+from backend.schemas.config import AgentConfig
+from backend.schemas.model import ModelReply, ToolCall
+from backend.schemas.run import RunContext, RunResult
+from backend.schemas.sandbox import CheckResult, Sandbox
+from backend.schemas.tool import Tool, ToolResult
+
+CheckRunner = Callable[[list[str], Sandbox | None], list[CheckResult]]
+
+NUDGE_MESSAGE = "Call a tool, or call finish."
+
+
+def _emit(events: Any, kind: str, data: dict[str, Any]) -> None:
+    if events is None:
+        return
+    if callable(events):
+        events(kind, data)
+    elif hasattr(events, "emit"):
+        events.emit(kind, data)
+
+
+def _tool_schemas(tools: Any, allowed_names: list[str]) -> list[dict[str, Any]]:
+    if isinstance(tools, ToolRegistry):
+        return tools.openai_schemas(allowed_names)
+    if isinstance(tools, dict):
+        schemas: list[dict[str, Any]] = []
+        for name in allowed_names:
+            tool = tools.get(name)
+            if tool is not None:
+                schemas.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "parameters": tool.input_model.model_json_schema(),
+                        },
+                    }
+                )
+        return schemas
+    return []
+
+
+def _execute_tool(tools: Any, call: ToolCall, workspace: str) -> ToolResult:
+    if isinstance(tools, Dispatcher):
+        return tools.run(call, workspace)
+    if isinstance(tools, ToolRegistry):
+        return Dispatcher(tools).run(call, workspace)
+    if isinstance(tools, dict):
+        tool: Tool | None = tools.get(call.name)
+        if tool is None:
+            return ToolResult(ok=False, output=f"Unknown tool '{call.name}'.")
+        try:
+            parsed = tool.input_model.model_validate(call.args)
+        except ValidationError as exc:
+            return ToolResult(
+                ok=False,
+                output=f"Invalid arguments for '{call.name}': {exc}",
+            )
+        return tool.run(parsed, workspace)
+    return ToolResult(ok=False, output=f"No tool dispatcher configured for '{call.name}'.")
+
+
+def _request_approval(approvals: Any, call: ToolCall) -> ToolResult:
+    if approvals is None:
+        return ToolResult(
+            ok=False,
+            output=f"Tool '{call.name}' requires approval, but no approval handler is configured.",
+        )
+    if callable(approvals):
+        return approvals(call)
+    return approvals.request(call)
+
+
+def _blocked(state: LoopState, reason: str) -> RunResult:
+    return RunResult(
+        task_id=state.task_id,
+        status="blocked",
+        changed_files=list(state.changed_files),
+        tokens_used=state.total_tokens,
+        run_id=state.run_id,
+        reason=reason,
+    )
+
+
+def _failed(state: LoopState, reason: str) -> RunResult:
+    return RunResult(
+        task_id=state.task_id,
+        status="failed",
+        changed_files=list(state.changed_files),
+        tokens_used=state.total_tokens,
+        run_id=state.run_id,
+        reason=reason,
+    )
+
+
+def _format_check_evidence(checks: list[CheckResult]) -> str:
+    if not checks:
+        return "checks: none"
+    parts = [f"{c.name}={'pass' if c.passed else 'fail'}" for c in checks]
+    return "checks: " + ", ".join(parts)
+
+
+def _evaluate_finish(
+    call: ToolCall,
+    result: ToolResult,
+    config: AgentConfig,
+    ctx: RunContext,
+    state: LoopState,
+    check_runner: CheckRunner | None,
+    output_models: dict[str, type[BaseModel]] | None,
+) -> RunResult | None:
+    if output_models and config.output_model in output_models:
+        model_cls = output_models[config.output_model]
+        try:
+            model_cls.model_validate(call.args)
+        except ValidationError as exc:
+            state.failed_finishes += 1
+            msg = f"finish output validation failed: {exc}"
+            state.record_error(msg)
+            state.messages.append({"role": "user", "content": msg})
+            return None
+
+    checks: list[CheckResult] = []
+    if check_runner is not None:
+        checks = check_runner(config.checks, ctx.sandbox)
+        failed = [c for c in checks if not c.passed]
+        if failed:
+            state.failed_finishes += 1
+            details = "; ".join(f"{c.name}: {c.output}" for c in failed)
+            msg = f"finish checks failed: {details}"
+            state.record_error(msg)
+            state.messages.append({"role": "user", "content": msg})
+            return None
+
+    base_summary = str(call.args.get("summary", result.output)).strip()
+    evidence = _format_check_evidence(checks)
+    summary = f"{base_summary} ({evidence})" if base_summary else evidence
+    return RunResult(
+        task_id=state.task_id,
+        status="done",
+        changed_files=list(state.changed_files),
+        summary=summary,
+        tokens_used=state.total_tokens,
+        run_id=state.run_id,
+    )
+
+
+def _handle_reply_tools(
+    reply: ModelReply,
+    config: AgentConfig,
+    ctx: RunContext,
+    state: LoopState,
+    workspace: str,
+    check_runner: CheckRunner | None,
+    output_models: dict[str, type[BaseModel]] | None,
+    no_progress_threshold: int,
+) -> RunResult | None:
+    if reply.text:
+        state.messages.append({"role": "assistant", "content": reply.text})
+
+    for call in reply.tool_calls:
+        if call.id in state.seen_call_ids:
+            state.messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "name": call.name,
+                    "content": f"Duplicate tool call id '{call.id}' ignored.",
+                }
+            )
+            continue
+        state.seen_call_ids.add(call.id)
+
+        decision = ctx.policy.check(config.name, call)
+        if decision.action == "deny":
+            result = ToolResult(ok=False, output=decision.reason or "Denied by policy.")
+        elif decision.action == "ask":
+            result = _request_approval(ctx.approvals, call)
+        else:
+            try:
+                result = _execute_tool(ctx.tools, call, workspace)
+            except Exception as exc:  # noqa: BLE001 - fatal tool boundary
+                return _failed(state, f"Tool '{call.name}' crashed: {exc}")
+
+        state.messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call.id,
+                "name": call.name,
+                "content": result.output,
+            }
+        )
+        _emit(ctx.events, "tool_result", {"call": call.name, "ok": result.ok})
+
+        if call.name == "finish":
+            if result.ok:
+                done = _evaluate_finish(
+                    call,
+                    result,
+                    config,
+                    ctx,
+                    state,
+                    check_runner,
+                    output_models,
+                )
+                if done is not None:
+                    return done
+            else:
+                state.failed_finishes += 1
+                state.record_error(f"finish: {result.output}")
+            continue
+
+        sig = json.dumps(
+            {
+                "name": call.name,
+                "args": call.args,
+                "ok": result.ok,
+                "output": result.output,
+            },
+            sort_keys=True,
+        )
+        count = state.record_call_result(sig)
+        if count > no_progress_threshold:
+            state.messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"No progress detected: '{call.name}' repeated the same "
+                        f"result {count} times. Try something else."
+                    ),
+                }
+            )
+
+        if result.ok:
+            state.clear_error()
+        else:
+            state.record_error(f"{call.name}: {result.output}")
+    return None
+
+
+def run_agent(
+    config: AgentConfig,
+    inputs: BaseModel,
+    ctx: RunContext,
+    *,
+    workspace: str = ".",
+    check_runner: CheckRunner | None = None,
+    output_models: dict[str, type[BaseModel]] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    max_tokens: int = 4096,
+    min_call_tokens: int = 16,
+    no_progress_threshold: int = 2,
+    run_id: str | None = None,
+) -> RunResult:
+    """Execute the bounded H5.1 agent loop against an injected RunContext."""
+    resolved_run_id = run_id or f"run_{uuid.uuid4().hex[:8]}"
+    task_id = str(getattr(inputs, "task_id", ""))
+    state = LoopState(
+        run_id=resolved_run_id,
+        task_id=task_id,
+        started_at=clock(),
+        messages=[
+            {"role": "system", "content": f"Agent: {config.name}"},
+            {"role": "user", "content": json.dumps(inputs.model_dump())},
+        ],
+    )
+    schemas = _tool_schemas(ctx.tools, config.tools)
+
+    while True:
+        stop_reason = check_limits(state, config.limits, clock())
+        if stop_reason is not None:
+            return _blocked(state, stop_reason)
+
+        effective_max_tokens = remaining_max_tokens(
+            state,
+            config.limits,
+            max_tokens,
+            min_call_tokens=min_call_tokens,
+        )
+        if effective_max_tokens is None:
+            return _blocked(
+                state,
+                f"token_cap budget too small for a useful call "
+                f"({config.limits.token_cap - state.total_tokens} remaining)",
+            )
+
+        state.steps += 1
+        try:
+            reply = ctx.model.call(
+                state.messages,
+                schemas,
+                model=config.model,
+                max_tokens=effective_max_tokens,
+            )
+        except Exception as exc:  # noqa: BLE001 - fatal model boundary
+            return _failed(state, f"Model call failed: {exc}")
+        state.record_usage(reply.usage)
+        _emit(ctx.events, "model_call", {"step": state.steps})
+
+        if not reply.tool_calls:
+            state.nudges += 1
+            state.consecutive_nudges += 1
+            if state.consecutive_nudges > 2:
+                state.record_error("No tool call after 2 nudges")
+            state.messages.append({"role": "user", "content": NUDGE_MESSAGE})
+            continue
+
+        state.consecutive_nudges = 0
+        done_result = _handle_reply_tools(
+            reply,
+            config,
+            ctx,
+            state,
+            workspace,
+            check_runner,
+            output_models,
+            no_progress_threshold,
+        )
+        if done_result is not None:
+            return done_result

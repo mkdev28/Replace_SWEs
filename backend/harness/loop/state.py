@@ -1,0 +1,44 @@
+from dataclasses import dataclass, field
+from typing import Any
+
+from backend.schemas.model import Usage
+
+
+@dataclass
+class LoopState:
+    """Mutable in-memory state for a single run_agent execution."""
+
+    run_id: str
+    task_id: str
+    started_at: float
+    messages: list[dict[str, Any]] = field(default_factory=list)
+    steps: int = 0
+    total_tokens: int = 0
+    nudges: int = 0
+    consecutive_nudges: int = 0
+    failed_finishes: int = 0
+    last_error: str | None = None
+    consecutive_same_error: int = 0
+    seen_call_ids: set[str] = field(default_factory=set)
+    call_result_counts: dict[str, int] = field(default_factory=dict)
+    changed_files: list[str] = field(default_factory=list)
+
+    def record_usage(self, usage: Usage) -> None:
+        self.total_tokens += usage.input_tokens + usage.output_tokens
+
+    def record_error(self, error: str) -> None:
+        normalized = error.strip()
+        if normalized and normalized == self.last_error:
+            self.consecutive_same_error += 1
+        else:
+            self.last_error = normalized
+            self.consecutive_same_error = 1 if normalized else 0
+
+    def clear_error(self) -> None:
+        self.last_error = None
+        self.consecutive_same_error = 0
+
+    def record_call_result(self, signature: str) -> int:
+        count = self.call_result_counts.get(signature, 0) + 1
+        self.call_result_counts[signature] = count
+        return count
