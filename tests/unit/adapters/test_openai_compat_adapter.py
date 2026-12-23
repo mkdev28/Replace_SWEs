@@ -245,3 +245,355 @@ def test_openai_compat_raises_when_repair_also_malformed() -> None:
     with pytest.raises(MalformedToolCallError):
         adapter.call([{"role": "user", "content": "read"}], [], model="m", max_tokens=32)
     assert calls == 2
+
+
+def _groq_json_tool_use_failed() -> tuple[int, str]:
+    body = {
+        "error": {
+            "message": (
+                "Tool call validation failed: tool call validation failed: "
+                "attempted to call tool 'json' which was not in request.tools"
+            ),
+            "type": "invalid_request_error",
+            "code": "tool_use_failed",
+            "failed_generation": (
+                '{"name": "json", "arguments": {\n'
+                '  "summary": "Fixed apply_discount."\n'
+                "}}"
+            ),
+        }
+    }
+    return 400, json.dumps(body)
+
+
+def test_openai_compat_retries_groq_tool_use_failed_for_json_once() -> None:
+    seen_messages: list[list[dict[str, Any]]] = []
+    responses = [
+        _groq_json_tool_use_failed(),
+        _ok_response(
+            tool_calls=[
+                {
+                    "id": "call_finish",
+                    "type": "function",
+                    "function": {
+                        "name": "finish",
+                        "arguments": json.dumps({"summary": "Fixed apply_discount."}),
+                    },
+                }
+            ],
+            finish_reason="tool_calls",
+        ),
+    ]
+
+    def transport(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout_s: float
+    ) -> tuple[int, str]:
+        seen_messages.append(payload["messages"])
+        return responses.pop(0)
+
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=0,
+        transport=transport,
+    )
+    reply = adapter.call(
+        [{"role": "user", "content": "fix discount"}],
+        [{"type": "function", "function": {"name": "finish"}}],
+        model="openai/gpt-oss-120b",
+        max_tokens=256,
+    )
+
+    assert len(seen_messages) == 2
+    assert seen_messages[1][-1] == {
+        "role": "user",
+        "content": "There is no tool named json. Call finish.",
+    }
+    assert len(reply.tool_calls) == 1
+    assert reply.tool_calls[0].name == "finish"
+    assert reply.tool_calls[0].args == {"summary": "Fixed apply_discount."}
+
+
+def test_openai_compat_returns_no_tool_calls_when_groq_tool_use_failed_repeats() -> None:
+    seen_messages: list[list[dict[str, Any]]] = []
+
+    def transport(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout_s: float
+    ) -> tuple[int, str]:
+        seen_messages.append(payload["messages"])
+        return _groq_json_tool_use_failed()
+
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=0,
+        transport=transport,
+    )
+    reply = adapter.call(
+        [{"role": "user", "content": "fix discount"}],
+        [{"type": "function", "function": {"name": "finish"}}],
+        model="openai/gpt-oss-120b",
+        max_tokens=256,
+    )
+
+    assert len(seen_messages) == 2
+    assert seen_messages[1][-1] == {
+        "role": "user",
+        "content": "There is no tool named json. Call finish.",
+    }
+    assert reply.tool_calls == []
+    assert "[rejected:tool_use_failed]" in (reply.text or "")
+    assert "failed_generation=" in (reply.text or "")
+    assert reply.stop_reason == "tool_use_failed"
+
+
+def test_openai_compat_does_not_rewrite_json_tool_call_to_finish() -> None:
+    responses = [
+        _ok_response(
+            tool_calls=[
+                {
+                    "id": "c_json",
+                    "type": "function",
+                    "function": {"name": "json", "arguments": '{"summary": "done"}'},
+                }
+            ],
+            finish_reason="tool_calls",
+        )
+    ]
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        transport=lambda u, h, p, t: responses.pop(0),
+    )
+    reply = adapter.call(
+        [{"role": "user", "content": "fix discount"}],
+        [{"type": "function", "function": {"name": "finish"}}],
+        model="openai/gpt-oss-120b",
+        max_tokens=256,
+    )
+    assert len(reply.tool_calls) == 1
+    assert reply.tool_calls[0].name == "json"
+
+
+def _groq_output_parse_failed() -> tuple[int, str]:
+    body = {
+        "error": {
+            "message": (
+                "Parsing failed. The model generated output that could not be parsed. "
+                "Please adjust your prompt. See 'failed_generation' for more details."
+            ),
+            "type": "invalid_request_error",
+            "code": "output_parse_failed",
+            "failed_generation": "We need to finish with finish tool. Provide summary.",
+        }
+    }
+    return 400, json.dumps(body)
+
+
+def test_openai_compat_retries_groq_output_parse_failed_once() -> None:
+    seen_messages: list[list[dict[str, Any]]] = []
+    responses = [
+        _groq_output_parse_failed(),
+        _ok_response(
+            tool_calls=[
+                {
+                    "id": "call_finish",
+                    "type": "function",
+                    "function": {
+                        "name": "finish",
+                        "arguments": json.dumps({"summary": "Fixed apply_discount."}),
+                    },
+                }
+            ],
+            finish_reason="tool_calls",
+        ),
+    ]
+
+    def transport(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout_s: float
+    ) -> tuple[int, str]:
+        seen_messages.append(payload["messages"])
+        return responses.pop(0)
+
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=0,
+        transport=transport,
+    )
+    reply = adapter.call(
+        [{"role": "user", "content": "fix discount"}],
+        [{"type": "function", "function": {"name": "finish"}}],
+        model="openai/gpt-oss-120b",
+        max_tokens=256,
+    )
+
+    assert len(seen_messages) == 2
+    assert "could not be parsed" in seen_messages[1][-1]["content"].lower()
+    assert len(reply.tool_calls) == 1
+    assert reply.tool_calls[0].name == "finish"
+
+
+def test_openai_compat_returns_no_tool_calls_when_output_parse_failed_repeats() -> None:
+    seen_messages: list[list[dict[str, Any]]] = []
+
+    def transport(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout_s: float
+    ) -> tuple[int, str]:
+        seen_messages.append(payload["messages"])
+        return _groq_output_parse_failed()
+
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=0,
+        transport=transport,
+    )
+    reply = adapter.call(
+        [{"role": "user", "content": "fix discount"}],
+        [{"type": "function", "function": {"name": "finish"}}],
+        model="openai/gpt-oss-120b",
+        max_tokens=256,
+    )
+
+    assert len(seen_messages) == 2
+    assert reply.tool_calls == []
+    assert "[rejected:output_parse_failed]" in (reply.text or "")
+    assert "failed_generation=" in (reply.text or "")
+    assert reply.stop_reason == "output_parse_failed"
+
+
+def test_openai_compat_retries_any_400_with_failed_generation_then_returns_no_tools() -> None:
+    body = json.dumps(
+        {
+            "error": {
+                "message": "Generation failed validation.",
+                "type": "invalid_request_error",
+                "code": "custom_parse_error",
+                "failed_generation": "oops not a tool call",
+            }
+        }
+    )
+    seen_messages: list[list[dict[str, Any]]] = []
+
+    def transport(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout_s: float
+    ) -> tuple[int, str]:
+        seen_messages.append(payload["messages"])
+        return 400, body
+
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=0,
+        transport=transport,
+    )
+    reply = adapter.call(
+        [{"role": "user", "content": "fix discount"}],
+        [{"type": "function", "function": {"name": "finish"}}],
+        model="openai/gpt-oss-120b",
+        max_tokens=256,
+    )
+
+    assert len(seen_messages) == 2
+    repair_prompt = seen_messages[1][-1]["content"].lower()
+    assert "call a tool" in repair_prompt
+    assert "finish" in repair_prompt
+    assert reply.tool_calls == []
+    assert reply.stop_reason == "custom_parse_error"
+
+
+def test_openai_compat_raises_on_other_400_errors() -> None:
+    body = json.dumps(
+        {
+            "error": {
+                "message": "Invalid model specified.",
+                "type": "invalid_request_error",
+                "code": "model_not_found",
+            }
+        }
+    )
+    calls = 0
+
+    def transport(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout_s: float
+    ) -> tuple[int, str]:
+        nonlocal calls
+        calls += 1
+        return 400, body
+
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=0,
+        transport=transport,
+    )
+    with pytest.raises(AdapterError, match="HTTP 400"):
+        adapter.call(
+            [{"role": "user", "content": "fix discount"}],
+            [{"type": "function", "function": {"name": "finish"}}],
+            model="bad-model",
+            max_tokens=256,
+        )
+    assert calls == 1
+
+
+def test_openai_compat_logs_rejected_code_and_failed_generation(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="super-secret-api-key",
+        max_retries=0,
+        transport=lambda u, h, p, t: _groq_json_tool_use_failed(),
+    )
+    with caplog.at_level("WARNING", logger="backend.harness.adapters.openai_compat"):
+        reply = adapter.call(
+            [{"role": "user", "content": "fix discount"}],
+            [{"type": "function", "function": {"name": "finish"}}],
+            model="openai/gpt-oss-120b",
+            max_tokens=256,
+        )
+
+    assert reply.tool_calls == []
+    assert len(caplog.records) == 2
+    for record in caplog.records:
+        msg = record.getMessage()
+        assert "code=tool_use_failed" in msg
+        assert "failed_generation=" in msg
+        assert "super-secret-api-key" not in msg
+
+
+def test_openai_compat_sets_tool_choice_required_for_developer_agent() -> None:
+    captured_payloads: list[dict[str, Any]] = []
+
+    def transport(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout_s: float
+    ) -> tuple[int, str]:
+        captured_payloads.append(payload)
+        return _ok_response(
+            tool_calls=[
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "finish", "arguments": '{"summary": "done"}'},
+                }
+            ],
+            finish_reason="tool_calls",
+        )
+
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        transport=transport,
+    )
+    adapter.call(
+        [
+            {"role": "system", "content": "# Developer Agent\n\nFollow rules."},
+            {"role": "user", "content": "fix pagination"},
+        ],
+        [{"type": "function", "function": {"name": "finish"}}],
+        model="openai/gpt-oss-120b",
+        max_tokens=256,
+    )
+    assert captured_payloads[0]["tool_choice"] == "required"
