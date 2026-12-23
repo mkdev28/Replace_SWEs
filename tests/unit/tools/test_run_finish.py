@@ -151,3 +151,12 @@ def test_run_timeout_valid_default_and_invalid_values(tmp_path: Path) -> None:
         assert res.ok is False
         assert "Invalid arguments for 'run'" in res.output
         assert "timeout_s" in res.output
+
+
+def test_write_returns_error_when_parent_path_is_an_existing_file(tmp_path: Path) -> None:
+    from backend.harness.tools.write import WriteInput, WriteTool
+
+    (tmp_path / "pytest").write_text("file", encoding="utf-8")
+    res = WriteTool().run(WriteInput(path="pytest/__init__.py", content=""), str(tmp_path))
+    assert res.ok is False
+    assert "regular file already exists" in res.output

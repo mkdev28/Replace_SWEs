@@ -31,7 +31,16 @@ class WriteTool:
                 output=f"Path '{args.path}' already exists; use edit instead.",
             )
 
-        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+        except (FileExistsError, NotADirectoryError):
+            return ToolResult(
+                ok=False,
+                output=(
+                    f"Cannot create parent directory for '{args.path}': "
+                    "a regular file already exists along that path."
+                ),
+            )
         target.write_bytes(args.content.encode("utf-8"))
         return ToolResult(
             ok=True,
