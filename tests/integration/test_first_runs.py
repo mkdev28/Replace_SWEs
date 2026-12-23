@@ -133,12 +133,61 @@ def test_run_agent_loads_prompt_trims_output_tracks_changed_files_and_logs_usage
     assert res.status == "done"
     assert res.changed_files == ["out.txt"]
     assert "Developer Agent" in captured_messages[0][0]["content"]
+    # Verify assistant tool_calls message precedes tool result message (OpenAI/Groq format)
+    assistant_msgs = [m for m in captured_messages[1] if m.get("role") == "assistant"]
+    assert len(assistant_msgs) == 1
+    assert assistant_msgs[0]["tool_calls"][0]["id"] == "c1"
+    assert assistant_msgs[0]["tool_calls"][0]["function"]["name"] == "read"
     tool_msgs = [m for m in captured_messages[1] if m.get("role") == "tool"]
     assert "[truncated" in tool_msgs[0]["content"]
+    assert tool_msgs[0]["tool_call_id"] == "c1"
     model_events = [data for kind, data in events if kind == "model_call"]
     assert model_events[0]["input_tokens"] == 10
     assert model_events[0]["output_tokens"] == 5
     assert model_events[0]["cost_usd"] == 0.001
+
+
+def test_dispatcher_passes_all_tool_schemas_to_model(tmp_path: Path) -> None:
+    captured_tools: list[list[dict]] = []
+
+    class _ToolCaptureAdapter(FakeModelAdapter):
+        def call(self, messages, tools, *, model, max_tokens, temperature=0.0):
+            captured_tools.append(list(tools))
+            return super().call(
+                messages,
+                tools,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+
+    adapter = _ToolCaptureAdapter(
+        [
+            ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="edit",
+                        args={
+                            "path": "src/pagination.py",
+                            "old_text": "start + page_size - 1",
+                            "new_text": "start + page_size",
+                        },
+                    )
+                ],
+                usage=Usage(input_tokens=20, output_tokens=10),
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="c2", name="finish", args={"summary": "fixed"})],
+                usage=Usage(input_tokens=20, output_tokens=10),
+            ),
+        ]
+    )
+    res = run_eval_task("fix-pagination-001", adapter=adapter, log_dir=tmp_path / "logs")
+    assert res.passed is True
+    assert len(captured_tools) == 2
+    tool_names = [t["function"]["name"] for t in captured_tools[0]]
+    assert tool_names == ["read", "write", "edit", "search", "run", "finish"]
 
 
 def test_run_first_three_offline_passes_all_tasks_with_logs_and_cost(

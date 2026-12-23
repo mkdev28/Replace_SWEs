@@ -44,6 +44,8 @@ def _emit(events: Any, kind: str, data: dict[str, Any]) -> None:
 def _tool_schemas(tools: Any, allowed_names: list[str]) -> list[dict[str, Any]]:
     if isinstance(tools, ToolRegistry):
         return tools.openai_schemas(allowed_names)
+    if isinstance(tools, Dispatcher):
+        return tools._registry.openai_schemas(allowed_names)
     if isinstance(tools, dict):
         schemas: list[dict[str, Any]] = []
         for name in allowed_names:
@@ -178,8 +180,24 @@ def _handle_reply_tools(
     output_models: dict[str, type[BaseModel]] | None,
     no_progress_threshold: int,
 ) -> RunResult | None:
-    if reply.text:
-        state.messages.append({"role": "assistant", "content": reply.text})
+    if reply.text or reply.tool_calls:
+        assistant_msg: dict[str, Any] = {
+            "role": "assistant",
+            "content": reply.text,
+        }
+        if reply.tool_calls:
+            assistant_msg["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": json.dumps(tc.args),
+                    },
+                }
+                for tc in reply.tool_calls
+            ]
+        state.messages.append(assistant_msg)
 
     for call in reply.tool_calls:
         if call.id in state.seen_call_ids:
