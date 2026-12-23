@@ -150,7 +150,17 @@ class _VenvLocalSandbox(LocalSandbox):
                 resolved = [sys.executable, *resolved[1:]]
             elif resolved[0] == "pip":
                 resolved = [sys.executable, "-m", "pip", *resolved[1:]]
-        return super().exec(resolved, timeout_s)
+        try:
+            return super().exec(resolved, timeout_s)
+        except FileNotFoundError:
+            return ExecResult(
+                exit_code=127,
+                stdout="",
+                stderr=(
+                    f"Command not found: '{resolved[0]}'. "
+                    "Use `read`/`search` tools to inspect files, or run `pytest`/`python`."
+                ),
+            )
 
 
 class _AllowAllPolicy:

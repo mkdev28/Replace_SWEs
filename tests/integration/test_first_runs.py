@@ -778,6 +778,10 @@ def test_venv_local_sandbox_unwraps_simple_shell_wrappers(tmp_path: Path) -> Non
         )
         assert res_meta.exit_code == 1
         assert "argv directly" in res_meta.stderr
+
+        res_missing = sb.exec(["definitely_missing_binary_xyz"], timeout_s=15)
+        assert res_missing.exit_code == 127
+        assert "Command not found" in res_missing.stderr
     finally:
         sb.stop()
 
