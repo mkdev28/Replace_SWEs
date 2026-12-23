@@ -94,6 +94,17 @@ def _blocked(state: LoopState, reason: str) -> RunResult:
     )
 
 
+def _failed(state: LoopState, reason: str) -> RunResult:
+    return RunResult(
+        task_id=state.task_id,
+        status="failed",
+        changed_files=list(state.changed_files),
+        tokens_used=state.total_tokens,
+        run_id=state.run_id,
+        reason=reason,
+    )
+
+
 def _format_check_evidence(checks: list[CheckResult]) -> str:
     if not checks:
         return "checks: none"
@@ -154,18 +165,34 @@ def _handle_reply_tools(
     workspace: str,
     check_runner: CheckRunner | None,
     output_models: dict[str, type[BaseModel]] | None,
+    no_progress_threshold: int,
 ) -> RunResult | None:
     if reply.text:
         state.messages.append({"role": "assistant", "content": reply.text})
 
     for call in reply.tool_calls:
+        if call.id in state.seen_call_ids:
+            state.messages.append(
+                {
+                    "role": "tool",
+                    "tool_call_id": call.id,
+                    "name": call.name,
+                    "content": f"Duplicate tool call id '{call.id}' ignored.",
+                }
+            )
+            continue
+        state.seen_call_ids.add(call.id)
+
         decision = ctx.policy.check(config.name, call)
         if decision.action == "deny":
             result = ToolResult(ok=False, output=decision.reason or "Denied by policy.")
         elif decision.action == "ask":
             result = _request_approval(ctx.approvals, call)
         else:
-            result = _execute_tool(ctx.tools, call, workspace)
+            try:
+                result = _execute_tool(ctx.tools, call, workspace)
+            except Exception as exc:  # noqa: BLE001 - fatal tool boundary
+                return _failed(state, f"Tool '{call.name}' crashed: {exc}")
 
         state.messages.append(
             {
@@ -195,6 +222,27 @@ def _handle_reply_tools(
                 state.record_error(f"finish: {result.output}")
             continue
 
+        sig = json.dumps(
+            {
+                "name": call.name,
+                "args": call.args,
+                "ok": result.ok,
+                "output": result.output,
+            },
+            sort_keys=True,
+        )
+        count = state.record_call_result(sig)
+        if count > no_progress_threshold:
+            state.messages.append(
+                {
+                    "role": "user",
+                    "content": (
+                        f"No progress detected: '{call.name}' repeated the same "
+                        f"result {count} times. Try something else."
+                    ),
+                }
+            )
+
         if result.ok:
             state.clear_error()
         else:
@@ -217,7 +265,6 @@ def run_agent(
     run_id: str | None = None,
 ) -> RunResult:
     """Execute the bounded H5.1 agent loop against an injected RunContext."""
-    del no_progress_threshold
     resolved_run_id = run_id or f"run_{uuid.uuid4().hex[:8]}"
     task_id = str(getattr(inputs, "task_id", ""))
     state = LoopState(
@@ -250,12 +297,15 @@ def run_agent(
             )
 
         state.steps += 1
-        reply = ctx.model.call(
-            state.messages,
-            schemas,
-            model=config.model,
-            max_tokens=effective_max_tokens,
-        )
+        try:
+            reply = ctx.model.call(
+                state.messages,
+                schemas,
+                model=config.model,
+                max_tokens=effective_max_tokens,
+            )
+        except Exception as exc:  # noqa: BLE001 - fatal model boundary
+            return _failed(state, f"Model call failed: {exc}")
         state.record_usage(reply.usage)
         _emit(ctx.events, "model_call", {"step": state.steps})
 
@@ -276,6 +326,7 @@ def run_agent(
             workspace,
             check_runner,
             output_models,
+            no_progress_threshold,
         )
         if done_result is not None:
             return done_result

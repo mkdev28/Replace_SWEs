@@ -101,3 +101,87 @@ def test_run_agent_works_with_and_without_memory_and_does_not_mutate_it() -> Non
         assert res.status == "done"
 
     assert store.search("proj_1", "") == [MemoryItem(text="existing fact", source_run_id="r0")]
+
+
+def test_duplicate_call_id_is_never_executed_twice() -> None:
+    fake_tool = FakeTool("fake_tool", output="ran")
+    model = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="dup_1", name="fake_tool", args={"value": "1"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="dup_1", name="fake_tool", args={"value": "1"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="c2", name="finish", args={"value": "done"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+        ]
+    )
+    ctx = RunContext(
+        model=model,
+        tools={"fake_tool": fake_tool, "finish": FakeTool("finish")},
+        policy=FakePolicy(),
+    )
+    result = run_agent(make_config(), TaskInput(), ctx)
+
+    assert result.status == "done"
+    assert len(fake_tool.invocations) == 1
+    assert any("Duplicate tool call id 'dup_1'" in str(m.get("content", "")) for m in model.calls[2].messages)
+
+
+def test_fatal_model_error_returns_failed() -> None:
+    model = FakeModelAdapter([RuntimeError("provider crashed")])
+    ctx = RunContext(
+        model=model,
+        tools={"finish": FakeTool("finish")},
+        policy=FakePolicy(),
+    )
+    result = run_agent(make_config(), TaskInput(), ctx)
+
+    assert result.status == "failed"
+    assert "provider crashed" in result.reason
+
+
+def test_fatal_tool_error_returns_failed_while_correctable_error_continues() -> None:
+    crashing_tool = FakeTool("crash_tool", error=OSError("disk dead"))
+    model_crash = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="c1", name="crash_tool", args={"value": "x"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+        ]
+    )
+    ctx_crash = RunContext(
+        model=model_crash,
+        tools={"crash_tool": crashing_tool, "finish": FakeTool("finish")},
+        policy=FakePolicy(),
+    )
+    res_crash = run_agent(make_config(tools=["crash_tool", "finish"]), TaskInput(), ctx_crash)
+    assert res_crash.status == "failed"
+    assert "disk dead" in res_crash.reason
+
+    model_bad_args = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="c1", name="fake_tool", args={"value": 12345})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="c2", name="finish", args={"value": "done"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+        ]
+    )
+    ctx_ok = RunContext(
+        model=model_bad_args,
+        tools={"fake_tool": FakeTool("fake_tool"), "finish": FakeTool("finish")},
+        policy=FakePolicy(),
+    )
+    res_ok = run_agent(make_config(), TaskInput(), ctx_ok)
+    assert res_ok.status == "done"
+    assert any("Invalid arguments" in str(m.get("content", "")) for m in model_bad_args.calls[1].messages)
