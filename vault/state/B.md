@@ -1,4 +1,4 @@
 # State: developer B
-- Current module: M06 (review)
-- Next action: push `mod/M06-agent-loop`, run `/h-teach M06`, get review, then `python scripts/vault.py accept M06`
+- Current module: M09 (review)
+- Next action: push `mod/M09-write-edit`, run `/h-teach M09`, get C's review, then `python scripts/vault.py accept M09`
 - Blocked on: nothing
