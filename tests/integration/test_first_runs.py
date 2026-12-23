@@ -1,5 +1,6 @@
 import io
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -342,4 +343,31 @@ def test_first_runs_cli_fake_both_models(
         assert task_id in output
     assert "Summary [cheap-coder]: solved=3/3" in output
     assert "Summary [strong-planner]: solved=3/3" in output
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_REAL_MODEL") != "1" or not os.environ.get("GROQ_API_KEY"),
+    reason="Opt-in real-model test: set RUN_REAL_MODEL=1 and GROQ_API_KEY to run.",
+)
+def test_real_model_first_three_two_model_comparison(tmp_path: Path) -> None:
+    comparisons = [
+        run_first_three(
+            model_alias=alias,
+            use_fake=False,
+            log_dir=tmp_path / alias,
+        )
+        for alias in ("cheap-coder", "strong-planner")
+    ]
+    for comp in comparisons:
+        assert comp.solved_count == 3, (
+            f"{comp.model_alias} ({comp.model_id}) solved {comp.solved_count}/3: "
+            f"{[(r.task_id, r.passed, r.reason) for r in comp.results]}"
+        )
+        for result in comp.results:
+            assert result.visible_passed is True
+            assert result.hidden_passed is True
+            assert result.total_tokens > 0
+            assert result.cost_usd > 0.0
+            events = read_events(result.log_path)
+            assert any(e.kind == EventKind.DONE for e in events)
 
