@@ -514,8 +514,110 @@ def test_tool_validation_400_retries_with_feedback() -> None:
         max_tokens=64,
     )
     assert len(calls) == 2
-    assert "Tool call validation failed" in calls[1][-1]["content"]
+    feedback = calls[1][-1]["content"]
+    assert "Tool call validation failed for tool 'search'" in feedback
+    assert "parameter 'pattern'" in feedback
+    assert "minLength" in feedback
     assert reply.tool_calls[0].name == "read"
+
+
+def test_tool_validation_repair_for_run_timeout_is_targeted_and_bounded() -> None:
+    from backend.harness.adapters.openai_compat import AdapterError
+    from backend.harness.loop.first_runs import _ToolValidationRepairAdapter
+
+    timeout_err = json.dumps(
+        {
+            "error": {
+                "message": (
+                    "Tool call validation failed: parameters for tool run "
+                    "did not match schema: errors: [`/timeout_s`: maximum: got 100,000, want 300]"
+                ),
+                "type": "invalid_request_error",
+                "code": "tool_use_failed",
+            }
+        }
+    )
+
+    # Succeeds on the single repair attempt with targeted timeout_s guidance (no search hint)
+    calls_ok: list[list[dict[str, object]]] = []
+
+    def _transport_recover(url, headers, payload, timeout_s):
+        calls_ok.append(list(payload["messages"]))
+        if len(calls_ok) == 1:
+            return (400, timeout_err)
+        return (
+            200,
+            json.dumps(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_ok",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "run",
+                                            "arguments": '{"cmd": ["pytest", "-q"], "timeout_s": 60}',
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                }
+            ),
+        )
+
+    adapter_ok = _ToolValidationRepairAdapter(
+        OpenAICompatibleAdapter(
+            base_url="https://api.groq.com/openai/v1",
+            api_key="test-key",
+            max_retries=0,
+            transport=_transport_recover,
+        )
+    )
+    reply = adapter_ok.call(
+        [{"role": "user", "content": "run tests"}],
+        [],
+        model="openai/gpt-oss-120b",
+        max_tokens=64,
+    )
+    assert len(calls_ok) == 2
+    feedback = str(calls_ok[1][-1]["content"])
+    assert "tool 'run'" in feedback
+    assert "parameter 'timeout_s'" in feedback
+    assert "300" in feedback
+    assert "SECONDS" in feedback
+    assert "search" not in feedback
+    assert reply.tool_calls[0].args["timeout_s"] == 60
+
+    # Exhausts after exactly one bounded repair attempt (2 total calls)
+    calls_fail: list[list[dict[str, object]]] = []
+
+    def _transport_always_bad(url, headers, payload, timeout_s):
+        calls_fail.append(list(payload["messages"]))
+        return (400, timeout_err)
+
+    adapter_fail = _ToolValidationRepairAdapter(
+        OpenAICompatibleAdapter(
+            base_url="https://api.groq.com/openai/v1",
+            api_key="test-key",
+            max_retries=0,
+            transport=_transport_always_bad,
+        )
+    )
+    with pytest.raises(AdapterError, match="timeout_s"):
+        adapter_fail.call(
+            [{"role": "user", "content": "run tests"}],
+            [],
+            model="openai/gpt-oss-120b",
+            max_tokens=64,
+        )
+    assert len(calls_fail) == 2
 
 
 def test_tool_result_logs_sanitized_args_output_and_failure_details(

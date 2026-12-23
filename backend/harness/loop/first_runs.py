@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -125,10 +126,42 @@ class _AllowAllPolicy:
         return Decision(action="allow")
 
 
+_TOOL_VALIDATION_RE = re.compile(
+    r"parameters for tool (?P<tool>[\w.-]+) did not match schema:\s*"
+    r"(?:errors:\s*\[(?P<errors_bracket>.+?)\]|(?P<errors_plain>[^\"{}]+))",
+    re.IGNORECASE,
+)
+
+
+def _format_tool_validation_feedback(msg: str) -> str:
+    """Build targeted feedback from provider-side tool-schema validation errors."""
+    match = _TOOL_VALIDATION_RE.search(msg)
+    if match:
+        tool = match.group("tool")
+        errors = (match.group("errors_bracket") or match.group("errors_plain") or "").strip()
+        param_match = re.search(r"/([A-Za-z0-9_.-]+)", errors)
+        param = param_match.group(1) if param_match else None
+        target_desc = f"parameter '{param}'" if param else "arguments"
+        unit_hint = (
+            " `timeout_s` is measured in SECONDS (integer 1-300, default 30), "
+            "NOT milliseconds. Omit `timeout_s` to use the default."
+            if param == "timeout_s"
+            else ""
+        )
+        return (
+            f"Tool call validation failed for tool '{tool}' ({target_desc}): {errors}. "
+            f"Retry '{tool}' with valid JSON arguments matching its schema.{unit_hint}"
+        )
+    return (
+        f"Your previous tool call failed schema validation ({msg}). "
+        "Retry with valid JSON arguments matching the tool schema."
+    )
+
+
 class _ToolValidationRepairAdapter:
     """Retries Groq HTTP 400 tool_use_failed / schema validation errors with feedback."""
 
-    def __init__(self, inner: ModelAdapter, *, max_repairs: int = 2) -> None:
+    def __init__(self, inner: ModelAdapter, *, max_repairs: int = 1) -> None:
         self._inner = inner
         self._max_repairs = max_repairs
 
@@ -162,12 +195,7 @@ class _ToolValidationRepairAdapter:
                     *current_messages,
                     {
                         "role": "user",
-                        "content": (
-                            f"Your previous tool call failed schema validation ({msg}). "
-                            "Retry with valid arguments matching the tool schema "
-                            "(e.g. `search` requires a non-empty `pattern`; use `read` "
-                            "to list directories)."
-                        ),
+                        "content": _format_tool_validation_feedback(msg),
                     },
                 ]
         raise AdapterError("Tool validation repair loop exited unexpectedly.")
