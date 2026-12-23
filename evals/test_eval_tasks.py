@@ -59,3 +59,30 @@ def test_task_2_discount_fails_before_and_passes_after_fix(tmp_path: Path) -> No
 
     assert _run_pytest(ws).returncode == 0
     assert _run_pytest(ws, "tests_hidden").returncode == 0
+
+
+def test_task_3_ttl_cache_fails_before_and_passes_after_fix(tmp_path: Path) -> None:
+    _task, ws = _prepare_copy(tmp_path, "fix-cache-003")
+
+    assert _run_pytest(ws).returncode != 0
+    assert _run_pytest(ws, "tests_hidden").returncode != 0
+
+    target = ws / "src" / "cache.py"
+    target.write_text(
+        target.read_text(encoding="utf-8").replace("if now > expires_at:", "if now >= expires_at:"),
+        encoding="utf-8",
+    )
+
+    assert _run_pytest(ws).returncode == 0
+    assert _run_pytest(ws, "tests_hidden").returncode == 0
+
+
+def test_hidden_tests_live_outside_eval_repos() -> None:
+    repos_dir = (EVALS_ROOT / "repos").resolve()
+    hidden_dir = (EVALS_ROOT / "hidden").resolve()
+    assert not hidden_dir.is_relative_to(repos_dir)
+    for task_id in ("fix-pagination-001", "fix-discount-002", "fix-cache-003"):
+        task = json.loads((EVALS_ROOT / "tasks" / f"{task_id}.yaml").read_text(encoding="utf-8"))
+        repo_path = Path(task["repo"]).resolve()
+        assert not (repo_path / "tests_hidden").exists()
+        assert (hidden_dir / task_id / "test_hidden.py").is_file()
