@@ -7,7 +7,7 @@ import pytest
 from pydantic import BaseModel
 
 from backend.harness.adapters.fake import FakeModelAdapter
-from backend.harness.adapters.openai_compat import OpenAICompatibleAdapter
+from backend.harness.adapters.openai_compat import AdapterError, OpenAICompatibleAdapter
 from backend.harness.config import load_agent_config
 from backend.harness.events.jsonl import read_events
 from backend.harness.loop.first_runs import (
@@ -380,7 +380,27 @@ def test_default_raw_http_sets_custom_user_agent(monkeypatch: pytest.MonkeyPatch
     )
     assert status == 200
     assert body == '{"ok": true}'
-    assert captured_headers["user-agent"] == "replace-swes-harness/0.1"
+    assert captured_headers["user-agent"] == "M13-Harness/0.1"
+    assert captured_headers["authorization"] == "Bearer test"
+
+    # Also verify through OpenAICompatibleAdapter chat completions path
+    captured_headers.clear()
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=0,
+        transport=make_rate_limit_transport(),
+    )
+    with pytest.raises(AdapterError):
+        # _FakeResp returns {"ok": true} (no choices), which still proves the outgoing request headers
+        adapter.call(
+            [{"role": "user", "content": "hi"}],
+            [],
+            model="openai/gpt-oss-20b",
+            max_tokens=16,
+        )
+    assert captured_headers["user-agent"] == "M13-Harness/0.1"
+    assert captured_headers["authorization"] == "Bearer test-key"
 
 
 @pytest.mark.skipif(

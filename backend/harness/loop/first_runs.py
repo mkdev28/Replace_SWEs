@@ -171,7 +171,7 @@ def _default_raw_http(
     data = json.dumps(payload).encode("utf-8")
     req_headers = dict(headers)
     if not any(k.lower() == "user-agent" for k in req_headers):
-        req_headers["User-Agent"] = "replace-swes-harness/0.1"
+        req_headers["User-Agent"] = "M13-Harness/0.1"
     req = urllib.request.Request(url, data=data, headers=req_headers, method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
