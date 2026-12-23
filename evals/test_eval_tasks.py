@@ -40,3 +40,22 @@ def test_task_1_pagination_fails_before_and_passes_after_fix(tmp_path: Path) -> 
 
     assert _run_pytest(ws).returncode == 0
     assert _run_pytest(ws, "tests_hidden").returncode == 0
+
+
+def test_task_2_discount_fails_before_and_passes_after_fix(tmp_path: Path) -> None:
+    _task, ws = _prepare_copy(tmp_path, "fix-discount-002")
+
+    assert _run_pytest(ws).returncode != 0
+    assert _run_pytest(ws, "tests_hidden").returncode != 0
+
+    target = ws / "src" / "pricing.py"
+    target.write_text(
+        target.read_text(encoding="utf-8").replace(
+            "round(price - (percent / 100), 2)",
+            "round(price * (1 - percent / 100), 2)",
+        ),
+        encoding="utf-8",
+    )
+
+    assert _run_pytest(ws).returncode == 0
+    assert _run_pytest(ws, "tests_hidden").returncode == 0
