@@ -66,3 +66,39 @@ def test_remaining_max_tokens_clamps_and_blocks_when_too_small() -> None:
 
     state.total_tokens = 90
     assert remaining_max_tokens(state, limits, 4096, min_call_tokens=16) is None
+
+
+def test_runner_lowers_max_tokens_to_remaining_budget() -> None:
+    from backend.harness.adapters.fake import FakeModelAdapter
+    from backend.harness.loop.runner import run_agent
+    from backend.schemas.model import ModelReply, ToolCall
+    from backend.schemas.run import RunContext
+    from tests.unit.loop.fakes import FakePolicy, FakeTool, TaskInput, make_config
+
+    model = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="c1", name="fake_tool", args={"value": "a"})],
+                usage=Usage(input_tokens=40, output_tokens=30),
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="c2", name="finish", args={"value": "ok"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+        ]
+    )
+    ctx = RunContext(
+        model=model,
+        tools={"fake_tool": FakeTool("fake_tool"), "finish": FakeTool("finish")},
+        policy=FakePolicy(),
+    )
+    result = run_agent(
+        make_config(limits=Limits(token_cap=100)),
+        TaskInput(),
+        ctx,
+        max_tokens=4096,
+        min_call_tokens=16,
+    )
+    assert result.status == "done"
+    assert model.calls[0].max_tokens == 100
+    assert model.calls[1].max_tokens == 30

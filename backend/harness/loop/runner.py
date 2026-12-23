@@ -1,0 +1,214 @@
+import json
+import time
+import uuid
+from collections.abc import Callable
+from typing import Any
+
+from pydantic import BaseModel, ValidationError
+
+from backend.harness.loop.limits import check_limits, remaining_max_tokens
+from backend.harness.loop.state import LoopState
+from backend.harness.tools.dispatcher import Dispatcher
+from backend.harness.tools.registry import ToolRegistry
+from backend.schemas.config import AgentConfig
+from backend.schemas.model import ModelReply, ToolCall
+from backend.schemas.run import RunContext, RunResult
+from backend.schemas.sandbox import CheckResult, Sandbox
+from backend.schemas.tool import Tool, ToolResult
+
+CheckRunner = Callable[[list[str], Sandbox | None], list[CheckResult]]
+
+NUDGE_MESSAGE = "Call a tool, or call finish."
+
+
+def _emit(events: Any, kind: str, data: dict[str, Any]) -> None:
+    if events is None:
+        return
+    if callable(events):
+        events(kind, data)
+    elif hasattr(events, "emit"):
+        events.emit(kind, data)
+
+
+def _tool_schemas(tools: Any, allowed_names: list[str]) -> list[dict[str, Any]]:
+    if isinstance(tools, ToolRegistry):
+        return tools.openai_schemas(allowed_names)
+    if isinstance(tools, dict):
+        schemas: list[dict[str, Any]] = []
+        for name in allowed_names:
+            tool = tools.get(name)
+            if tool is not None:
+                schemas.append(
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": tool.name,
+                            "description": tool.description,
+                            "parameters": tool.input_model.model_json_schema(),
+                        },
+                    }
+                )
+        return schemas
+    return []
+
+
+def _execute_tool(tools: Any, call: ToolCall, workspace: str) -> ToolResult:
+    if isinstance(tools, Dispatcher):
+        return tools.run(call, workspace)
+    if isinstance(tools, ToolRegistry):
+        return Dispatcher(tools).run(call, workspace)
+    if isinstance(tools, dict):
+        tool: Tool | None = tools.get(call.name)
+        if tool is None:
+            return ToolResult(ok=False, output=f"Unknown tool '{call.name}'.")
+        try:
+            parsed = tool.input_model.model_validate(call.args)
+        except ValidationError as exc:
+            return ToolResult(
+                ok=False,
+                output=f"Invalid arguments for '{call.name}': {exc}",
+            )
+        return tool.run(parsed, workspace)
+    return ToolResult(ok=False, output=f"No tool dispatcher configured for '{call.name}'.")
+
+
+def _request_approval(approvals: Any, call: ToolCall) -> ToolResult:
+    if approvals is None:
+        return ToolResult(
+            ok=False,
+            output=f"Tool '{call.name}' requires approval, but no approval handler is configured.",
+        )
+    if callable(approvals):
+        return approvals(call)
+    return approvals.request(call)
+
+
+def _blocked(state: LoopState, reason: str) -> RunResult:
+    return RunResult(
+        task_id=state.task_id,
+        status="blocked",
+        changed_files=list(state.changed_files),
+        tokens_used=state.total_tokens,
+        run_id=state.run_id,
+        reason=reason,
+    )
+
+
+def _handle_reply_tools(
+    reply: ModelReply,
+    config: AgentConfig,
+    ctx: RunContext,
+    state: LoopState,
+    workspace: str,
+) -> RunResult | None:
+    if reply.text:
+        state.messages.append({"role": "assistant", "content": reply.text})
+
+    for call in reply.tool_calls:
+        decision = ctx.policy.check(config.name, call)
+        if decision.action == "deny":
+            result = ToolResult(ok=False, output=decision.reason or "Denied by policy.")
+        elif decision.action == "ask":
+            result = _request_approval(ctx.approvals, call)
+        else:
+            result = _execute_tool(ctx.tools, call, workspace)
+
+        state.messages.append(
+            {
+                "role": "tool",
+                "tool_call_id": call.id,
+                "name": call.name,
+                "content": result.output,
+            }
+        )
+        _emit(ctx.events, "tool_result", {"call": call.name, "ok": result.ok})
+
+        if result.ok:
+            state.clear_error()
+        else:
+            state.record_error(f"{call.name}: {result.output}")
+
+        if call.name == "finish" and result.ok:
+            summary = str(call.args.get("summary", result.output))
+            return RunResult(
+                task_id=state.task_id,
+                status="done",
+                changed_files=list(state.changed_files),
+                summary=summary,
+                tokens_used=state.total_tokens,
+                run_id=state.run_id,
+            )
+        if call.name == "finish" and not result.ok:
+            state.failed_finishes += 1
+    return None
+
+
+def run_agent(
+    config: AgentConfig,
+    inputs: BaseModel,
+    ctx: RunContext,
+    *,
+    workspace: str = ".",
+    check_runner: CheckRunner | None = None,
+    output_models: dict[str, type[BaseModel]] | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    max_tokens: int = 4096,
+    min_call_tokens: int = 16,
+    no_progress_threshold: int = 2,
+    run_id: str | None = None,
+) -> RunResult:
+    """Execute the bounded H5.1 agent loop against an injected RunContext."""
+    del check_runner, output_models, no_progress_threshold
+    resolved_run_id = run_id or f"run_{uuid.uuid4().hex[:8]}"
+    task_id = str(getattr(inputs, "task_id", ""))
+    state = LoopState(
+        run_id=resolved_run_id,
+        task_id=task_id,
+        started_at=clock(),
+        messages=[
+            {"role": "system", "content": f"Agent: {config.name}"},
+            {"role": "user", "content": json.dumps(inputs.model_dump())},
+        ],
+    )
+    schemas = _tool_schemas(ctx.tools, config.tools)
+
+    while True:
+        stop_reason = check_limits(state, config.limits, clock())
+        if stop_reason is not None:
+            return _blocked(state, stop_reason)
+
+        effective_max_tokens = remaining_max_tokens(
+            state,
+            config.limits,
+            max_tokens,
+            min_call_tokens=min_call_tokens,
+        )
+        if effective_max_tokens is None:
+            return _blocked(
+                state,
+                f"token_cap budget too small for a useful call "
+                f"({config.limits.token_cap - state.total_tokens} remaining)",
+            )
+
+        state.steps += 1
+        reply = ctx.model.call(
+            state.messages,
+            schemas,
+            model=config.model,
+            max_tokens=effective_max_tokens,
+        )
+        state.record_usage(reply.usage)
+        _emit(ctx.events, "model_call", {"step": state.steps})
+
+        if not reply.tool_calls:
+            state.nudges += 1
+            state.consecutive_nudges += 1
+            if state.consecutive_nudges > 2:
+                state.record_error("No tool call after 2 nudges")
+            state.messages.append({"role": "user", "content": NUDGE_MESSAGE})
+            continue
+
+        state.consecutive_nudges = 0
+        done_result = _handle_reply_tools(reply, config, ctx, state, workspace)
+        if done_result is not None:
+            return done_result

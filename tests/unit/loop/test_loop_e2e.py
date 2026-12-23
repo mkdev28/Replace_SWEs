@@ -1,0 +1,75 @@
+from backend.harness.adapters.fake import FakeModelAdapter
+from backend.harness.loop.runner import run_agent
+from backend.schemas.config import Limits
+from backend.schemas.model import ModelReply, ToolCall, Usage
+from backend.schemas.run import RunAgentFn, RunContext
+from tests.unit.loop.fakes import (
+    FakePolicy,
+    FakeSandbox,
+    FakeTool,
+    TaskInput,
+    make_config,
+)
+
+
+def test_run_agent_satisfies_protocol_and_completes_multistep_run() -> None:
+    assert isinstance(run_agent, RunAgentFn)
+    fake_tool = FakeTool("fake_tool", output="read ok")
+    finish_tool = FakeTool("finish", output="all done")
+    model = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="c1", name="fake_tool", args={"value": "x"})],
+                usage=Usage(input_tokens=20, output_tokens=10),
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="c2", name="finish", args={"value": "done"})],
+                usage=Usage(input_tokens=25, output_tokens=15),
+            ),
+        ]
+    )
+    ctx = RunContext(
+        model=model,
+        tools={"fake_tool": fake_tool, "finish": finish_tool},
+        policy=FakePolicy(),
+        sandbox=FakeSandbox(),
+    )
+    result = run_agent(make_config(), TaskInput(task_id="t99"), ctx, workspace="/tmp/ws")
+
+    assert result.status == "done"
+    assert result.task_id == "t99"
+    assert result.tokens_used == 70
+    assert len(fake_tool.invocations) == 1
+    assert fake_tool.invocations[0][1] == "/tmp/ws"
+
+
+def test_run_agent_blocks_when_token_cap_too_small_for_next_call() -> None:
+    model = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="c1", name="fake_tool", args={"value": "1"})],
+                usage=Usage(input_tokens=50, output_tokens=40),
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="c2", name="finish", args={"value": "done"})],
+                usage=Usage(input_tokens=5, output_tokens=5),
+            ),
+        ]
+    )
+    ctx = RunContext(
+        model=model,
+        tools={"fake_tool": FakeTool("fake_tool"), "finish": FakeTool("finish")},
+        policy=FakePolicy(),
+    )
+    result = run_agent(
+        make_config(limits=Limits(token_cap=100)),
+        TaskInput(),
+        ctx,
+        max_tokens=4096,
+        min_call_tokens=16,
+    )
+
+    assert result.status == "blocked"
+    assert "too small" in result.reason
+    assert len(model.calls) == 1
+    assert model.calls[0].max_tokens == 100
