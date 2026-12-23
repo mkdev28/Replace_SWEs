@@ -4,6 +4,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 from pydantic import BaseModel, Field
 
 from backend.schemas.config import AgentConfig
+from backend.schemas.memory import MemoryStore
 from backend.schemas.model import ModelAdapter
 from backend.schemas.policy import Policy
 from backend.schemas.sandbox import Sandbox
@@ -35,6 +36,7 @@ class RunContext:
     sandbox: Sandbox | None = None
     events: Any = None
     approvals: Any = None
+    memory: MemoryStore | None = None
 
 
 @runtime_checkable

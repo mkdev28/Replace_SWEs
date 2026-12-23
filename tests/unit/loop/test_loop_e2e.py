@@ -73,3 +73,31 @@ def test_run_agent_blocks_when_token_cap_too_small_for_next_call() -> None:
     assert "too small" in result.reason
     assert len(model.calls) == 1
     assert model.calls[0].max_tokens == 100
+
+
+def test_run_agent_works_with_and_without_memory_and_does_not_mutate_it() -> None:
+    from backend.harness.memory.fake import FakeMemoryStore
+    from backend.schemas.memory import MemoryItem
+
+    store = FakeMemoryStore()
+    store.add("proj_1", MemoryItem(text="existing fact", source_run_id="r0"))
+
+    for mem in (None, store):
+        model = FakeModelAdapter(
+            [
+                ModelReply(
+                    tool_calls=[ToolCall(id="c1", name="finish", args={"value": "done"})],
+                    usage=Usage(input_tokens=10, output_tokens=5),
+                ),
+            ]
+        )
+        ctx = RunContext(
+            model=model,
+            tools={"finish": FakeTool("finish")},
+            policy=FakePolicy(),
+            memory=mem,
+        )
+        res = run_agent(make_config(), TaskInput(), ctx)
+        assert res.status == "done"
+
+    assert store.search("proj_1", "") == [MemoryItem(text="existing fact", source_run_id="r0")]
