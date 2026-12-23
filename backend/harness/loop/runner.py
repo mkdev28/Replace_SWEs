@@ -94,12 +94,66 @@ def _blocked(state: LoopState, reason: str) -> RunResult:
     )
 
 
+def _format_check_evidence(checks: list[CheckResult]) -> str:
+    if not checks:
+        return "checks: none"
+    parts = [f"{c.name}={'pass' if c.passed else 'fail'}" for c in checks]
+    return "checks: " + ", ".join(parts)
+
+
+def _evaluate_finish(
+    call: ToolCall,
+    result: ToolResult,
+    config: AgentConfig,
+    ctx: RunContext,
+    state: LoopState,
+    check_runner: CheckRunner | None,
+    output_models: dict[str, type[BaseModel]] | None,
+) -> RunResult | None:
+    if output_models and config.output_model in output_models:
+        model_cls = output_models[config.output_model]
+        try:
+            model_cls.model_validate(call.args)
+        except ValidationError as exc:
+            state.failed_finishes += 1
+            msg = f"finish output validation failed: {exc}"
+            state.record_error(msg)
+            state.messages.append({"role": "user", "content": msg})
+            return None
+
+    checks: list[CheckResult] = []
+    if check_runner is not None:
+        checks = check_runner(config.checks, ctx.sandbox)
+        failed = [c for c in checks if not c.passed]
+        if failed:
+            state.failed_finishes += 1
+            details = "; ".join(f"{c.name}: {c.output}" for c in failed)
+            msg = f"finish checks failed: {details}"
+            state.record_error(msg)
+            state.messages.append({"role": "user", "content": msg})
+            return None
+
+    base_summary = str(call.args.get("summary", result.output)).strip()
+    evidence = _format_check_evidence(checks)
+    summary = f"{base_summary} ({evidence})" if base_summary else evidence
+    return RunResult(
+        task_id=state.task_id,
+        status="done",
+        changed_files=list(state.changed_files),
+        summary=summary,
+        tokens_used=state.total_tokens,
+        run_id=state.run_id,
+    )
+
+
 def _handle_reply_tools(
     reply: ModelReply,
     config: AgentConfig,
     ctx: RunContext,
     state: LoopState,
     workspace: str,
+    check_runner: CheckRunner | None,
+    output_models: dict[str, type[BaseModel]] | None,
 ) -> RunResult | None:
     if reply.text:
         state.messages.append({"role": "assistant", "content": reply.text})
@@ -123,23 +177,28 @@ def _handle_reply_tools(
         )
         _emit(ctx.events, "tool_result", {"call": call.name, "ok": result.ok})
 
+        if call.name == "finish":
+            if result.ok:
+                done = _evaluate_finish(
+                    call,
+                    result,
+                    config,
+                    ctx,
+                    state,
+                    check_runner,
+                    output_models,
+                )
+                if done is not None:
+                    return done
+            else:
+                state.failed_finishes += 1
+                state.record_error(f"finish: {result.output}")
+            continue
+
         if result.ok:
             state.clear_error()
         else:
             state.record_error(f"{call.name}: {result.output}")
-
-        if call.name == "finish" and result.ok:
-            summary = str(call.args.get("summary", result.output))
-            return RunResult(
-                task_id=state.task_id,
-                status="done",
-                changed_files=list(state.changed_files),
-                summary=summary,
-                tokens_used=state.total_tokens,
-                run_id=state.run_id,
-            )
-        if call.name == "finish" and not result.ok:
-            state.failed_finishes += 1
     return None
 
 
@@ -158,7 +217,7 @@ def run_agent(
     run_id: str | None = None,
 ) -> RunResult:
     """Execute the bounded H5.1 agent loop against an injected RunContext."""
-    del check_runner, output_models, no_progress_threshold
+    del no_progress_threshold
     resolved_run_id = run_id or f"run_{uuid.uuid4().hex[:8]}"
     task_id = str(getattr(inputs, "task_id", ""))
     state = LoopState(
@@ -209,6 +268,14 @@ def run_agent(
             continue
 
         state.consecutive_nudges = 0
-        done_result = _handle_reply_tools(reply, config, ctx, state, workspace)
+        done_result = _handle_reply_tools(
+            reply,
+            config,
+            ctx,
+            state,
+            workspace,
+            check_runner,
+            output_models,
+        )
         if done_result is not None:
             return done_result
