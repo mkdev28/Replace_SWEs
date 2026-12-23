@@ -124,6 +124,54 @@ class _AllowAllPolicy:
         return Decision(action="allow")
 
 
+class _ToolValidationRepairAdapter:
+    """Retries Groq HTTP 400 tool_use_failed / schema validation errors with feedback."""
+
+    def __init__(self, inner: ModelAdapter, *, max_repairs: int = 2) -> None:
+        self._inner = inner
+        self._max_repairs = max_repairs
+
+    def call(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        model: str,
+        max_tokens: int,
+        temperature: float = 0.0,
+    ) -> ModelReply:
+        current_messages = list(messages)
+        for attempt in range(self._max_repairs + 1):
+            try:
+                return self._inner.call(
+                    current_messages,
+                    tools,
+                    model=model,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                )
+            except AdapterError as exc:
+                msg = str(exc)
+                is_tool_validation = (
+                    "tool_use_failed" in msg or "Tool call validation failed" in msg
+                )
+                if not is_tool_validation or attempt >= self._max_repairs:
+                    raise
+                current_messages = [
+                    *current_messages,
+                    {
+                        "role": "user",
+                        "content": (
+                            f"Your previous tool call failed schema validation ({msg}). "
+                            "Retry with valid arguments matching the tool schema "
+                            "(e.g. `search` requires a non-empty `pattern`; use `read` "
+                            "to list directories)."
+                        ),
+                    },
+                ]
+        raise AdapterError("Tool validation repair loop exited unexpectedly.")
+
+
 class _CostTrackingAdapter:
     """Wraps a ModelAdapter to record per-call token and currency cost."""
 
@@ -402,11 +450,13 @@ def run_eval_task(
     else:
         api_key = resolve_api_key(api_key_env)
         transport = make_rate_limit_transport(max_429_retries=max_429_retries)
-        raw_adapter = OpenAICompatibleAdapter(
-            base_url=base_url,
-            api_key=api_key,
-            max_retries=0,
-            transport=transport,
+        raw_adapter = _ToolValidationRepairAdapter(
+            OpenAICompatibleAdapter(
+                base_url=base_url,
+                api_key=api_key,
+                max_retries=0,
+                transport=transport,
+            )
         )
 
     tracked_adapter = _CostTrackingAdapter(raw_adapter, meter, model_id)

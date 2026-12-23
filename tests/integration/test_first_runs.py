@@ -452,6 +452,72 @@ def test_default_raw_http_sets_custom_user_agent(monkeypatch: pytest.MonkeyPatch
     assert captured_headers["authorization"] == "Bearer test-key"
 
 
+def test_tool_validation_400_retries_with_feedback() -> None:
+    from backend.harness.loop.first_runs import _ToolValidationRepairAdapter
+
+    calls: list[list[dict]] = []
+
+    def _transport(url, headers, payload, timeout_s):
+        calls.append(list(payload["messages"]))
+        if len(calls) == 1:
+            return (
+                400,
+                json.dumps(
+                    {
+                        "error": {
+                            "message": "Tool call validation failed: parameters for tool search did not match schema: `/pattern`: minLength: got 0, want 1",
+                            "type": "invalid_request_error",
+                            "code": "tool_use_failed",
+                        }
+                    }
+                ),
+            )
+        return (
+            200,
+            json.dumps(
+                {
+                    "choices": [
+                        {
+                            "message": {
+                                "content": None,
+                                "tool_calls": [
+                                    {
+                                        "id": "call_1",
+                                        "type": "function",
+                                        "function": {
+                                            "name": "read",
+                                            "arguments": '{"path": "."}',
+                                        },
+                                    }
+                                ],
+                            },
+                            "finish_reason": "tool_calls",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                }
+            ),
+        )
+
+    adapter = _ToolValidationRepairAdapter(
+        OpenAICompatibleAdapter(
+            base_url="https://api.groq.com/openai/v1",
+            api_key="test-key",
+            max_retries=0,
+            transport=_transport,
+        )
+    )
+    reply = adapter.call(
+        [{"role": "user", "content": "list files"}],
+        [],
+        model="openai/gpt-oss-20b",
+        max_tokens=64,
+    )
+    assert len(calls) == 2
+    assert "Tool call validation failed" in calls[1][-1]["content"]
+    assert reply.tool_calls[0].name == "read"
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_REAL_MODEL") != "1" or not os.environ.get("GROQ_API_KEY"),
     reason="Opt-in real-model test: set RUN_REAL_MODEL=1 and GROQ_API_KEY to run.",
