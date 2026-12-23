@@ -1,14 +1,27 @@
+import io
+import json
 from pathlib import Path
 
+import pytest
 from pydantic import BaseModel
 
 from backend.harness.adapters.fake import FakeModelAdapter
+from backend.harness.adapters.openai_compat import OpenAICompatibleAdapter
 from backend.harness.config import load_agent_config
+from backend.harness.events.jsonl import read_events
+from backend.harness.loop.first_runs import (
+    FIRST_THREE_TASKS,
+    main,
+    make_rate_limit_transport,
+    run_eval_task,
+    run_first_three,
+)
 from backend.harness.loop.runner import run_agent
 from backend.harness.tools import Dispatcher, ReadTool, ToolRegistry, WriteTool
 from backend.harness.tools.finish import FinishTool
 from backend.harness.usage import load_prices
 from backend.schemas.config import AgentConfig, Limits
+from backend.schemas.events import EventKind
 from backend.schemas.model import ModelReply, ToolCall, Usage
 from backend.schemas.policy import Decision
 from backend.schemas.run import RunContext
@@ -125,3 +138,208 @@ def test_run_agent_loads_prompt_trims_output_tracks_changed_files_and_logs_usage
     assert model_events[0]["input_tokens"] == 10
     assert model_events[0]["output_tokens"] == 5
     assert model_events[0]["cost_usd"] == 0.001
+
+
+def test_run_first_three_offline_passes_all_tasks_with_logs_and_cost(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+
+    comparison = run_first_three(
+        model_alias="cheap-coder",
+        use_fake=True,
+        log_dir=tmp_path / "logs",
+    )
+
+    assert comparison.model_alias == "cheap-coder"
+    assert comparison.model_id == "openai/gpt-oss-20b"
+    assert comparison.solved_count == 3
+    assert comparison.total_count == 3
+    assert comparison.success_rate == 1.0
+    assert comparison.total_tokens > 0
+    assert comparison.total_cost_usd > 0.0
+    assert comparison.total_cost_inr > 0.0
+
+    for result in comparison.results:
+        assert result.passed is True
+        assert result.visible_passed is True
+        assert result.hidden_passed is True
+        events = read_events(result.log_path)
+        kinds = [e.kind for e in events]
+        assert EventKind.SESSION_STARTED in kinds
+        assert EventKind.MODEL_CALL in kinds
+        assert EventKind.TOOL_RESULT in kinds
+        assert EventKind.DONE in kinds
+
+    # Original eval repos must remain untouched
+    assert not (Path("evals/repos/pagination-bug") / "tests_hidden").exists()
+    assert not (Path("evals/repos/discount-rounding") / "tests_hidden").exists()
+    assert not (Path("evals/repos/ttl-cache") / "tests_hidden").exists()
+
+
+def test_hidden_test_isolation_keeps_hidden_output_out_of_agent_context(
+    tmp_path: Path,
+) -> None:
+    seen_prompts: list[str] = []
+
+    class _SpyAdapter(FakeModelAdapter):
+        def call(self, messages, tools, *, model, max_tokens, temperature=0.0):
+            seen_prompts.append(json.dumps(messages))
+            return super().call(
+                messages,
+                tools,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+
+    # Hardcode only the visible test return value so visible tests pass but hidden tests fail
+    spy = _SpyAdapter(
+        [
+            ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="edit",
+                        args={
+                            "path": "src/pagination.py",
+                            "old_text": "    end = start + page_size - 1\n    return items[start:end]",
+                            "new_text": "    if page == 1 and page_size == 3:\n        return ['a', 'b', 'c']\n    return []",
+                        },
+                    )
+                ],
+                usage=Usage(input_tokens=50, output_tokens=30),
+            ),
+            ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c2",
+                        name="finish",
+                        args={"summary": "Hardcoded visible pagination case."},
+                    )
+                ],
+                usage=Usage(input_tokens=50, output_tokens=20),
+            ),
+        ]
+    )
+
+    result = run_eval_task(
+        "fix-pagination-001",
+        adapter=spy,
+        log_dir=tmp_path / "logs",
+    )
+
+    assert result.visible_passed is True
+    assert result.hidden_passed is False
+    assert result.passed is False
+    assert len(seen_prompts) == 2  # Never resumed after hidden check failure
+    joined = "\n".join(seen_prompts)
+    assert "tests_hidden" not in joined
+
+
+def test_missing_groq_api_key_fails_clearly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="GROQ_API_KEY"):
+        run_eval_task(
+            "fix-pagination-001",
+            use_fake=False,
+            log_dir=tmp_path / "logs",
+        )
+
+
+def test_rate_limit_429_respects_retry_after_and_is_bounded(tmp_path: Path) -> None:
+    sleeps: list[float] = []
+    attempts = 0
+
+    def _raw_http_retry_succeeds(url, headers, payload, timeout_s):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return 429, {"Retry-After": "3"}, '{"error": "rate_limited"}'
+        return (
+            200,
+            {},
+            json.dumps(
+                {
+                    "choices": [
+                        {
+                            "message": {"content": "ok", "tool_calls": []},
+                            "finish_reason": "stop",
+                        }
+                    ],
+                    "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+                }
+            ),
+        )
+
+    transport = make_rate_limit_transport(
+        max_429_retries=2,
+        sleep_fn=sleeps.append,
+        raw_http=_raw_http_retry_succeeds,
+    )
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="secret-test-key-never-log",
+        max_retries=0,
+        transport=transport,
+    )
+    reply = adapter.call(
+        [{"role": "user", "content": "hi"}],
+        [],
+        model="openai/gpt-oss-20b",
+        max_tokens=64,
+    )
+    assert reply.text == "ok"
+    assert sleeps == [3.0]
+
+    # Exhausting 429 retries fails cleanly without leaking API key and leaves logs valid
+    exhaust_sleeps: list[float] = []
+    exhaust_transport = make_rate_limit_transport(
+        max_429_retries=2,
+        sleep_fn=exhaust_sleeps.append,
+        raw_http=lambda *_args: (429, {"Retry-After": "1"}, '{"error": "rate_limited"}'),
+    )
+    exhaust_adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="secret-test-key-never-log",
+        max_retries=0,
+        transport=exhaust_transport,
+    )
+    res = run_eval_task(
+        "fix-pagination-001",
+        adapter=exhaust_adapter,
+        log_dir=tmp_path / "logs",
+    )
+    assert res.status == "failed"
+    assert res.passed is False
+    assert "429" in res.reason
+    assert "secret-test-key-never-log" not in res.reason
+    assert exhaust_sleeps == [1.0, 1.0]
+
+    log_text = Path(res.log_path).read_text(encoding="utf-8")
+    assert "secret-test-key-never-log" not in log_text
+    events = read_events(res.log_path)
+    assert events[-1].kind == EventKind.ERROR
+
+
+def test_first_runs_cli_fake_both_models(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    buf = io.StringIO()
+    exit_code = main(
+        ["--task", "all", "--model", "both", "--fake", "--log-dir", str(tmp_path)],
+        stdout=buf,
+    )
+    output = buf.getvalue()
+    assert exit_code == 0
+    for task_id in FIRST_THREE_TASKS:
+        assert task_id in output
+    assert "Summary [cheap-coder]: solved=3/3" in output
+    assert "Summary [strong-planner]: solved=3/3" in output
+
