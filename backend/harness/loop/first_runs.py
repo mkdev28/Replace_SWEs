@@ -107,16 +107,50 @@ class ModelComparison(BaseModel):
     total_duration_s: float
 
 
+_SHELL_META = ("|", ";", "&&", "||", "<<", ">>", ">", "<", "`", "$(", "\n")
+
+
 class _VenvLocalSandbox(LocalSandbox):
-    """LocalSandbox that maps bare pytest/python invocations to the active interpreter."""
+    """LocalSandbox that maps pytest/python/pip (and simple bash/sh wrappers) to active venv."""
 
     def exec(self, cmd: list[str], timeout_s: int):  # type: ignore[override]
-        if cmd:
-            if cmd[0] == "pytest":
-                cmd = [sys.executable, "-m", "pytest", *cmd[1:]]
-            elif cmd[0] in ("python", "python3"):
-                cmd = [sys.executable, *cmd[1:]]
-        return super().exec(cmd, timeout_s)
+        from backend.schemas.sandbox import ExecResult
+
+        resolved = list(cmd)
+        if (
+            len(resolved) == 3
+            and resolved[0] in ("bash", "sh")
+            and resolved[1] in ("-c", "-lc")
+        ):
+            script = resolved[2]
+            if any(tok in script for tok in _SHELL_META):
+                return ExecResult(
+                    exit_code=1,
+                    stdout="",
+                    stderr=(
+                        "Shell wrappers with operators/heredocs are not supported here. "
+                        'Pass command argv directly, e.g. ["pytest", "-q"].'
+                    ),
+                )
+            try:
+                parsed = shlex.split(script)
+            except ValueError as exc:
+                return ExecResult(
+                    exit_code=1,
+                    stdout="",
+                    stderr=f"Invalid shell command string: {exc}",
+                )
+            if parsed:
+                resolved = parsed
+
+        if resolved:
+            if resolved[0] == "pytest":
+                resolved = [sys.executable, "-m", "pytest", *resolved[1:]]
+            elif resolved[0] in ("python", "python3"):
+                resolved = [sys.executable, *resolved[1:]]
+            elif resolved[0] == "pip":
+                resolved = [sys.executable, "-m", "pip", *resolved[1:]]
+        return super().exec(resolved, timeout_s)
 
 
 class _AllowAllPolicy:

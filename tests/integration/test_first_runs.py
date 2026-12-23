@@ -754,6 +754,34 @@ def test_task_message_envelope_and_unknown_tool_repair(tmp_path: Path) -> None:
     assert "alpha_tool, beta_tool" in feedback
 
 
+def test_venv_local_sandbox_unwraps_simple_shell_wrappers(tmp_path: Path) -> None:
+    from backend.harness.loop.first_runs import _VenvLocalSandbox
+    from backend.harness.tools.run import RunInput
+
+    cmd_desc = RunInput.model_json_schema()["properties"]["cmd"]["description"]
+    assert "bash -lc" in cmd_desc
+
+    sb = _VenvLocalSandbox()
+    sb.start(str(tmp_path))
+    try:
+        res_pytest = sb.exec(["bash", "-lc", "pytest --version"], timeout_s=15)
+        assert res_pytest.exit_code == 0
+        assert "pytest" in (res_pytest.stdout + res_pytest.stderr).lower()
+
+        res_py = sb.exec(["sh", "-c", "python3 -m pytest --version"], timeout_s=15)
+        assert res_py.exit_code == 0
+        assert "pytest" in (res_py.stdout + res_py.stderr).lower()
+
+        res_meta = sb.exec(
+            ["bash", "-lc", "python3 - <<'PY'\nprint('hi')\nPY"],
+            timeout_s=15,
+        )
+        assert res_meta.exit_code == 1
+        assert "argv directly" in res_meta.stderr
+    finally:
+        sb.stop()
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_REAL_MODEL") != "1" or not os.environ.get("GROQ_API_KEY"),
     reason="Opt-in real-model test: set RUN_REAL_MODEL=1 and GROQ_API_KEY to run.",

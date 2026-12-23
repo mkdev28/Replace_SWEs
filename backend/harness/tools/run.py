@@ -8,7 +8,14 @@ from backend.schemas.tool import ToolResult
 class RunInput(BaseModel):
     """Input arguments for the run tool."""
 
-    cmd: list[str] = Field(min_length=1, description="Command and arguments to execute.")
+    cmd: list[str] = Field(
+        min_length=1,
+        description=(
+            "Command argv list to execute directly without a shell wrapper "
+            '(e.g. ["pytest", "-q"] or ["python", "-m", "pytest", "-q"]). '
+            "Do not wrap commands in bash -lc / sh -c."
+        ),
+    )
     timeout_s: int = Field(
         default=30,
         ge=1,
