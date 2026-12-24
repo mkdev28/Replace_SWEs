@@ -10,7 +10,7 @@ import urllib.request
 import uuid
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Literal, TextIO
 
 from pydantic import BaseModel, Field
 
@@ -80,6 +80,7 @@ class FirstRunResult(BaseModel):
     visible_passed: bool
     hidden_passed: bool
     passed: bool
+    completed_by: Literal["finish", "text_fallback", "none"] = "none"
     total_tokens: int
     input_tokens: int
     output_tokens: int
@@ -518,15 +519,38 @@ def run_eval_task(
                 modified_workspace=agent_sandbox.work_dir,
                 evals_root=evals_root,
             )
+        else:
+            vis_results = run_checks(check_specs, agent_sandbox)
+            visible_passed = bool(vis_results) and all(r.passed for r in vis_results)
+            hidden_passed = _verify_hidden_tests(
+                task=task,
+                modified_workspace=agent_sandbox.work_dir,
+                evals_root=evals_root,
+            )
     finally:
         agent_sandbox.stop()
 
-    end_kind = EventKind.DONE if (run_result.status == "done" and hidden_passed) else EventKind.ERROR
+    recorded_events = read_events(log_path)
+    completed_by: Literal["finish", "text_fallback", "none"] = "none"
+    if run_result.status == "done":
+        for event in reversed(recorded_events):
+            if event.kind == EventKind.CHECKPOINT and event.data.get("stage") == "completion":
+                val = str(event.data.get("completed_by") or "none")
+                if val in ("finish", "text_fallback"):
+                    completed_by = val  # type: ignore[assignment]
+                break
+
+    end_kind = (
+        EventKind.DONE
+        if (run_result.status == "done" and completed_by != "none" and hidden_passed)
+        else EventKind.ERROR
+    )
     logger.emit(
         end_kind,
         {
             "task_id": task.id,
             "status": run_result.status,
+            "completed_by": completed_by,
             "visible_passed": visible_passed,
             "hidden_passed": hidden_passed,
             "total_tokens": meter.total_tokens,
@@ -537,10 +561,14 @@ def run_eval_task(
         },
     )
 
-    passed = run_result.status == "done" and visible_passed and hidden_passed
+    passed = run_result.status == "done" and completed_by != "none" and visible_passed and hidden_passed
     last_model_message = ""
-    for event in reversed(read_events(log_path)):
-        if event.kind == EventKind.MODEL_CALL and event.data.get("text"):
+    for event in reversed(recorded_events):
+        if (
+            event.kind == EventKind.MODEL_CALL
+            and not event.data.get("rejected")
+            and event.data.get("text")
+        ):
             last_model_message = str(event.data["text"])
             break
 
@@ -553,6 +581,7 @@ def run_eval_task(
         visible_passed=visible_passed,
         hidden_passed=hidden_passed,
         passed=passed,
+        completed_by=completed_by,
         total_tokens=meter.total_tokens,
         input_tokens=meter.total_input_tokens,
         output_tokens=meter.total_output_tokens,

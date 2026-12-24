@@ -21,9 +21,21 @@ from backend.schemas.tool import Tool, ToolResult
 CheckRunner = Callable[[list[str], Sandbox | None], list[CheckResult]]
 
 NUDGE_MESSAGE = (
-    "No tool call received. Respond with a structured tool call from the available tools "
-    "(plain text replies do not execute actions or complete the task)."
+    "No tool call received. Respond with a structured tool call from the available tools. "
+    "Call `finish` to complete the task (plain text fallback is only accepted when "
+    "stop_reason is 'stop', at least one file changed, and all configured checks pass)."
 )
+
+_REJECTED_STOP_REASONS = frozenset(
+    {"tool_use_failed", "output_parse_failed", "failed_generation"}
+)
+
+
+def _is_rejected_reply(reply: ModelReply) -> bool:
+    """Return True when a ModelReply represents a provider-rejected generation."""
+    if reply.stop_reason in _REJECTED_STOP_REASONS:
+        return True
+    return (reply.text or "").lstrip().startswith("[rejected:")
 
 
 def _format_task_message(config: AgentConfig, inputs: BaseModel) -> str:
@@ -45,8 +57,10 @@ def _format_task_message(config: AgentConfig, inputs: BaseModel) -> str:
         f"Checks on finish: {checks}\n"
         f"Limits: max_steps={limits.max_steps}, token_cap={limits.token_cap}, "
         f"wall_seconds={limits.wall_seconds}\n"
-        "Protocol: act and finish only via structured tool calls "
-        "(plain text does not execute actions or complete the task)."
+        "Protocol: act using structured tool calls. `finish` is the normal and preferred "
+        "way to complete the task; plain text fallback is accepted only when "
+        "stop_reason=='stop', at least one file has changed, and all configured checks pass. "
+        "Provider-rejected responses and error messages never complete a run."
     )
 
 
@@ -323,6 +337,12 @@ def _handle_reply_tools(
                     output_models,
                 )
                 if done is not None:
+                    state.completed_by = "finish"
+                    _emit(
+                        ctx.events,
+                        "checkpoint",
+                        {"stage": "completion", "completed_by": "finish"},
+                    )
                     return done
             else:
                 state.failed_finishes += 1
@@ -358,15 +378,26 @@ def _handle_reply_tools(
 
 
 def _try_plain_text_finish(
-    text: str | None,
+    reply: ModelReply,
     config: AgentConfig,
     ctx: RunContext,
     state: LoopState,
     check_runner: CheckRunner | None,
     output_models: dict[str, type[BaseModel]] | None,
 ) -> tuple[bool, RunResult | None]:
-    """Run finish policy and done checks for a plain-text reply when files changed."""
-    trimmed = (text or "").strip()
+    """Run finish policy and done checks for a valid plain-text fallback reply.
+
+    Allowed only when:
+    1. Reply is not provider-rejected / adapter error text.
+    2. stop_reason == "stop".
+    3. At least one file has changed.
+    4. All configured checks pass (with a check_runner).
+    """
+    if _is_rejected_reply(reply):
+        return False, None
+    if reply.stop_reason != "stop":
+        return False, None
+    trimmed = (reply.text or "").strip()
     if not trimmed or not state.changed_files or not config.checks or check_runner is None:
         return False, None
 
@@ -403,6 +434,13 @@ def _try_plain_text_finish(
         check_runner,
         output_models,
     )
+    if done is not None:
+        state.completed_by = "text_fallback"
+        _emit(
+            ctx.events,
+            "checkpoint",
+            {"stage": "completion", "completed_by": "text_fallback"},
+        )
     return True, done
 
 
@@ -463,6 +501,7 @@ def run_agent(
         except Exception as exc:  # noqa: BLE001 - fatal model boundary
             return _failed(state, f"Model call failed: {exc}")
         state.record_usage(reply.usage)
+        rejected = _is_rejected_reply(reply)
         model_event: dict[str, Any] = {
             "step": state.steps,
             "model": config.model,
@@ -470,6 +509,8 @@ def run_agent(
             "output_tokens": reply.usage.output_tokens,
             "cost_usd": reply.usage.cost_usd,
         }
+        if rejected:
+            model_event["rejected"] = True
         if reply.text:
             model_event["text"] = trim_output(reply.text, head_chars=300, tail_chars=200)
         if reply.stop_reason:
@@ -485,9 +526,26 @@ def run_agent(
             ]
         _emit(ctx.events, "model_call", model_event)
 
+        if rejected:
+            reason = f"Provider rejected response ({reply.stop_reason or 'rejected'})"
+            _emit(
+                ctx.events,
+                "error",
+                {
+                    "stage": "provider_rejection",
+                    "stop_reason": reply.stop_reason,
+                    "error": trim_output(reply.text or reason, head_chars=400, tail_chars=400),
+                },
+            )
+            state.nudges += 1
+            state.consecutive_nudges += 1
+            state.record_error(reason)
+            state.messages.append({"role": "user", "content": NUDGE_MESSAGE})
+            continue
+
         if not reply.tool_calls:
             handled, done_result = _try_plain_text_finish(
-                reply.text,
+                reply,
                 config,
                 ctx,
                 state,

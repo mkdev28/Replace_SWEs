@@ -773,6 +773,75 @@ def test_venv_local_sandbox_unwraps_simple_shell_wrappers(tmp_path: Path) -> Non
         sb.stop()
 
 
+def test_false_success_regression_rejected_finish_with_passing_checks(
+    tmp_path: Path,
+) -> None:
+    """Mandatory regression test: valid edit + passing visible/hidden checks + rejected finish."""
+    seen_history: list[list[dict]] = []
+
+    class _RejectAfterEditAdapter(FakeModelAdapter):
+        def call(self, messages, tools, *, model, max_tokens, temperature=0.0):
+            seen_history.append([dict(m) for m in messages])
+            return super().call(
+                messages,
+                tools,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+
+    adapter = _RejectAfterEditAdapter(
+        [
+            ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="edit",
+                        args={
+                            "path": "src/pagination.py",
+                            "old_text": "start + page_size - 1",
+                            "new_text": "start + page_size",
+                        },
+                    )
+                ],
+                usage=Usage(input_tokens=40, output_tokens=20),
+                stop_reason="tool_calls",
+            ),
+            ModelReply(
+                text='[rejected:tool_use_failed] failed_generation={"name": "json", "arguments": {"summary": "done"}}',
+                tool_calls=[],
+                usage=Usage(input_tokens=0, output_tokens=0),
+                stop_reason="tool_use_failed",
+            ),
+            ModelReply(
+                text='[rejected:tool_use_failed] failed_generation={"name": "json", "arguments": {"summary": "done"}}',
+                tool_calls=[],
+                usage=Usage(input_tokens=0, output_tokens=0),
+                stop_reason="tool_use_failed",
+            ),
+        ]
+    )
+
+    res = run_eval_task(
+        "fix-pagination-001",
+        adapter=adapter,
+        log_dir=tmp_path / "logs",
+    )
+
+    assert res.visible_passed is True
+    assert res.hidden_passed is True
+    assert res.completed_by == "none"
+    assert res.status != "done"
+    assert res.passed is False
+    assert "[rejected:" not in res.last_model_message
+
+    events = read_events(res.log_path)
+    assert not any(e.kind == EventKind.DONE for e in events)
+    for history in seen_history:
+        for msg in history:
+            assert "[rejected:" not in str(msg.get("content", ""))
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_REAL_MODEL") != "1" or not os.environ.get("GROQ_API_KEY"),
     reason="Opt-in real-model test: set RUN_REAL_MODEL=1 and GROQ_API_KEY to run.",
