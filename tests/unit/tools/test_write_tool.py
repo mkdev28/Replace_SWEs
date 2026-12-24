@@ -123,3 +123,31 @@ def test_write_overwrites_existing_file_only_after_read_in_same_run(tmp_path: Pa
     assert trav.ok is False
     assert "outside the workspace" in trav.output
     assert outside.read_text(encoding="utf-8") == "secret\n"
+
+
+def test_write_warns_on_invalid_python_and_skips_non_python(tmp_path: Path) -> None:
+    tool = WriteTool()
+    bad_py = tool.run(
+        WriteInput(path="broken.py", content="def f():\nreturn 1\n"),
+        str(tmp_path),
+    )
+    assert bad_py.ok is True
+    assert (tmp_path / "broken.py").read_text(encoding="utf-8") == "def f():\nreturn 1\n"
+    assert "WARNING: broken.py no longer parses:" in bad_py.output
+    assert "IndentationError" in bad_py.output
+    assert "line 2" in bad_py.output
+    assert "'return 1'" in bad_py.output
+
+    good_py = tool.run(
+        WriteInput(path="good.py", content="def f():\n    return 1\n"),
+        str(tmp_path),
+    )
+    assert good_py.ok is True
+    assert "WARNING:" not in good_py.output
+
+    non_py = tool.run(
+        WriteInput(path="notes.md", content="def broken(:\n"),
+        str(tmp_path),
+    )
+    assert non_py.ok is True
+    assert "WARNING:" not in non_py.output

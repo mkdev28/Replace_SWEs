@@ -173,3 +173,81 @@ def test_edit_returns_changed_lines_with_surrounding_context(tmp_path: Path) -> 
     assert "5:     if not 0 <= percent <= 100:" in res.output
     assert '6:         raise ValueError("percent must be between 0 and 100")' in res.output
     assert "7: return round(price - (price * percent / 100), 2)" in res.output
+
+
+def test_edit_syntax_warning_on_broken_python_and_already_broken(tmp_path: Path) -> None:
+    target = tmp_path / "pagination.py"
+    target.write_text(
+        "def paginate(items, page, page_size):\n"
+        "    start = (page - 1) * page_size\n"
+        "    end = start + page_size - 1\n"
+        "    return items[start:end]\n",
+        encoding="utf-8",
+    )
+
+    tool = EditTool()
+    broken = tool.run(
+        EditInput(
+            path="pagination.py",
+            old_text="    end = start + page_size - 1",
+            new_text="end = start + page_size",
+        ),
+        str(tmp_path),
+    )
+    assert broken.ok is True
+    # Change is saved (no rollback, no auto-fix)
+    assert "\nend = start + page_size\n" in target.read_text(encoding="utf-8")
+    assert "WARNING: pagination.py no longer parses:" in broken.output
+    assert "IndentationError" in broken.output
+    assert "line 4" in broken.output
+    assert "'    return items[start:end]'" in broken.output
+    assert "Fix this before running tests." in broken.output
+
+    # Editing an already-broken .py file notes it was already broken before the edit
+    still_broken = tool.run(
+        EditInput(
+            path="pagination.py",
+            old_text="end = start + page_size",
+            new_text="end = start + page_size + 0",
+        ),
+        str(tmp_path),
+    )
+    assert still_broken.ok is True
+    assert "already had a syntax error before this edit" in still_broken.output
+
+
+def test_edit_valid_python_and_non_python_emit_no_syntax_warning(tmp_path: Path) -> None:
+    py_file = tmp_path / "ok.py"
+    py_file.write_text("def f():\n    return 1\n", encoding="utf-8")
+    tool = EditTool()
+    res_py = tool.run(
+        EditInput(path="ok.py", old_text="    return 1", new_text="    return 2"),
+        str(tmp_path),
+    )
+    assert res_py.ok is True
+    assert "WARNING:" not in res_py.output
+
+    txt_file = tmp_path / "notes.txt"
+    txt_file.write_text("def broken(:\n", encoding="utf-8")
+    res_txt = tool.run(
+        EditInput(path="notes.txt", old_text="def broken(:", new_text="class oops(:"),
+        str(tmp_path),
+    )
+    assert res_txt.ok is True
+    assert "WARNING:" not in res_txt.output
+
+
+def test_edit_warns_on_return_outside_function() -> None:
+    from backend.harness.tools.edit import check_python_syntax_warning
+
+    code = (
+        "def apply_discount(price: float, percent: float) -> float:\n"
+        '    """Apply a percentage discount."""\n'
+        "return round(price * (1 - percent / 100), 2)\n"
+    )
+    warning = check_python_syntax_warning("src/pricing.py", code)
+    assert warning is not None
+    assert "WARNING: src/pricing.py no longer parses:" in warning
+    assert "SyntaxError" in warning
+    assert "'return' outside function" in warning
+    assert "line 3" in warning

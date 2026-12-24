@@ -4,6 +4,48 @@ from backend.harness.tools.path_guard import resolve_workspace_path
 from backend.schemas.tool import ToolResult
 
 
+def check_python_syntax_warning(
+    rel_path: str,
+    new_text: str,
+    *,
+    prev_text: str | None = None,
+) -> str | None:
+    """Compile a .py file with compile(..., 'exec') (never exec/import) and warn if invalid."""
+    if not rel_path.endswith(".py"):
+        return None
+    try:
+        compile(new_text, rel_path, "exec")
+    except SyntaxError as exc:
+        err_type = type(exc).__name__
+        lineno = exc.lineno if exc.lineno is not None else "?"
+        lines = new_text.splitlines()
+        line_text = ""
+        if isinstance(exc.lineno, int) and 1 <= exc.lineno <= len(lines):
+            line_text = lines[exc.lineno - 1]
+        elif exc.text is not None:
+            line_text = exc.text.rstrip("\r\n")
+
+        already_broken = False
+        if prev_text is not None:
+            try:
+                compile(prev_text, rel_path, "exec")
+            except SyntaxError:
+                already_broken = True
+
+        status_phrase = (
+            "still does not parse (file already had a syntax error before this edit)"
+            if already_broken
+            else "no longer parses"
+        )
+        msg = f" ({exc.msg})" if exc.msg else ""
+        return (
+            f"WARNING: {rel_path} {status_phrase}: "
+            f"{err_type}{msg} at line {lineno}: {line_text!r}. "
+            "Fix this before running tests."
+        )
+    return None
+
+
 class EditInput(BaseModel):
     """Input arguments for the exact-text edit tool."""
 
@@ -80,4 +122,7 @@ class EditTool:
         target.write_bytes(updated.encode("utf-8"))
         snippet = _format_edit_context(updated, start_offset, args.new_text)
         output = f"Updated '{args.path}'.\n{snippet}" if snippet else f"Updated '{args.path}'."
+        warning = check_python_syntax_warning(args.path, updated, prev_text=content)
+        if warning is not None:
+            output = f"{output}\n{warning}"
         return ToolResult(ok=True, output=output)

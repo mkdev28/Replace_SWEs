@@ -2,6 +2,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
+from backend.harness.tools.edit import check_python_syntax_warning
 from backend.harness.tools.path_guard import resolve_workspace_path
 from backend.schemas.tool import ToolResult
 
@@ -64,8 +65,16 @@ class WriteTool:
                     "a regular file already exists along that path."
                 ),
             )
+        prev_text: str | None = None
+        if target.exists() and target.is_file() and args.path.endswith(".py"):
+            try:
+                prev_text = target.read_bytes().decode("utf-8")
+            except UnicodeDecodeError:
+                prev_text = None
+
         target.write_bytes(args.content.encode("utf-8"))
-        return ToolResult(
-            ok=True,
-            output=f"Wrote {len(args.content)} chars to '{args.path}'.",
-        )
+        output = f"Wrote {len(args.content)} chars to '{args.path}'."
+        warning = check_python_syntax_warning(args.path, args.content, prev_text=prev_text)
+        if warning is not None:
+            output = f"{output}\n{warning}"
+        return ToolResult(ok=True, output=output)

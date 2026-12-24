@@ -5,3 +5,4 @@ __pycache__/
 .venv/
 vault/Board.md
 vault/.obsidian/workspace*.json
+.harness_logs/

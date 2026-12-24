@@ -185,3 +185,56 @@ def test_fatal_tool_error_returns_failed_while_correctable_error_continues() -> 
     res_ok = run_agent(make_config(), TaskInput(), ctx_ok)
     assert res_ok.status == "done"
     assert any("Invalid arguments" in str(m.get("content", "")) for m in model_bad_args.calls[1].messages)
+
+
+def test_tool_result_log_stores_full_5000_chars_and_caps_over_100k() -> None:
+    five_k = "A" * 2500 + "MIDDLE" + "B" * 2494
+    assert len(five_k) == 5000
+    huge = "X" * 100_500
+    events: list[tuple[str, dict]] = []
+
+    model = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="c1", name="tool_5k", args={"value": "1"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="c2", name="tool_huge", args={"value": "2"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="c3", name="finish", args={"value": "done"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
+        ]
+    )
+    ctx = RunContext(
+        model=model,
+        tools={
+            "tool_5k": FakeTool("tool_5k", output=five_k),
+            "tool_huge": FakeTool("tool_huge", output=huge),
+            "finish": FakeTool("finish"),
+        },
+        policy=FakePolicy(),
+        events=lambda k, d: events.append((k, d)),
+    )
+    res = run_agent(
+        make_config(tools=["tool_5k", "tool_huge", "finish"]),
+        TaskInput(),
+        ctx,
+    )
+    assert res.status == "done"
+
+    tool_events = [d for k, d in events if k == "tool_result"]
+    assert tool_events[0]["call"] == "tool_5k"
+    assert tool_events[0]["output"] == five_k
+    assert "output_truncated" not in tool_events[0]
+
+    assert tool_events[1]["call"] == "tool_huge"
+    assert tool_events[1]["output_truncated"] is True
+    assert tool_events[1]["output_length"] == 100_500
+    assert "[truncated 500 chars]" in tool_events[1]["output"]
