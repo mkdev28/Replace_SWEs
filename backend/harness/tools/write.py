@@ -1,3 +1,5 @@
+from pathlib import Path
+
 from pydantic import BaseModel, Field
 
 from backend.harness.tools.path_guard import resolve_workspace_path
@@ -12,11 +14,23 @@ class WriteInput(BaseModel):
 
 
 class WriteTool:
-    """Create a new file inside the workspace; refuses to overwrite existing files."""
+    """Create a new file, or overwrite an existing file if it was read in this run."""
 
     name = "write"
-    description = "Create a new file with the given content (fails if it already exists)."
+    description = (
+        "Create a new file with the given content, or overwrite an existing file "
+        "only if it was already read in this run."
+    )
     input_model = WriteInput
+
+    def __init__(self, read_files: set[Path] | None = None) -> None:
+        self._read_files: set[Path] = (
+            {p.resolve() for p in read_files} if read_files is not None else set()
+        )
+
+    def record_read(self, path: Path) -> None:
+        """Record a resolved workspace file path as read in this run."""
+        self._read_files.add(path.resolve())
 
     def run(self, args: BaseModel, workspace: str) -> ToolResult:
         assert isinstance(args, WriteInput)
@@ -26,10 +40,19 @@ class WriteTool:
             return ToolResult(ok=False, output=str(exc))
 
         if target.exists():
-            return ToolResult(
-                ok=False,
-                output=f"Path '{args.path}' already exists; use edit instead.",
-            )
+            if target.is_dir():
+                return ToolResult(
+                    ok=False,
+                    output=f"Path '{args.path}' already exists and is a directory.",
+                )
+            if target.resolve() not in self._read_files:
+                return ToolResult(
+                    ok=False,
+                    output=(
+                        f"Path '{args.path}' already exists; "
+                        "read it first in this run or use edit instead."
+                    ),
+                )
 
         try:
             target.parent.mkdir(parents=True, exist_ok=True)

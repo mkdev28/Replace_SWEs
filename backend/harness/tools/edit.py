@@ -12,6 +12,23 @@ class EditInput(BaseModel):
     new_text: str = Field(description="Replacement text.")
 
 
+def _format_edit_context(
+    updated: str,
+    start_offset: int,
+    new_text: str,
+    *,
+    context_lines: int = 2,
+) -> str:
+    lines = updated.splitlines()
+    if not lines:
+        return ""
+    start_line = updated[:start_offset].count("\n") + 1
+    end_line = start_line + new_text.count("\n")
+    win_start = max(1, start_line - context_lines)
+    win_end = min(len(lines), end_line + context_lines)
+    return "\n".join(f"{ln}: {lines[ln - 1]}" for ln in range(win_start, win_end + 1))
+
+
 class EditTool:
     """Replace an exact unique substring in an existing workspace file."""
 
@@ -30,6 +47,14 @@ class EditTool:
             return ToolResult(ok=False, output=f"Path not found: '{args.path}'.")
         if target.is_dir():
             return ToolResult(ok=False, output=f"Path '{args.path}' is a directory.")
+        if args.old_text == args.new_text:
+            return ToolResult(
+                ok=False,
+                output=(
+                    f"No changes made to '{args.path}': "
+                    "old_text and new_text are identical."
+                ),
+            )
 
         content = target.read_bytes().decode("utf-8")
         count = content.count(args.old_text)
@@ -50,6 +75,9 @@ class EditTool:
                 ),
             )
 
+        start_offset = content.index(args.old_text)
         updated = content.replace(args.old_text, args.new_text, 1)
         target.write_bytes(updated.encode("utf-8"))
-        return ToolResult(ok=True, output=f"Updated '{args.path}'.")
+        snippet = _format_edit_context(updated, start_offset, args.new_text)
+        output = f"Updated '{args.path}'.\n{snippet}" if snippet else f"Updated '{args.path}'."
+        return ToolResult(ok=True, output=output)

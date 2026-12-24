@@ -121,3 +121,55 @@ def test_write_and_edit_work_through_registry_and_dispatcher(tmp_path: Path) -> 
     )
     assert e_res.ok is True
     assert (tmp_path / "hello.py").read_text(encoding="utf-8") == "x = 2\n"
+
+
+def test_edit_rejects_identical_old_and_new_text(tmp_path: Path) -> None:
+    target = tmp_path / "pricing.py"
+    original = (
+        "def apply_discount(price: float, percent: float) -> float:\n"
+        "return round(price - (price * percent / 100), 2)\n"
+    )
+    target.write_text(original, encoding="utf-8")
+
+    tool = EditTool()
+    res = tool.run(
+        EditInput(
+            path="pricing.py",
+            old_text="return round(price - (price * percent / 100), 2)",
+            new_text="return round(price - (price * percent / 100), 2)",
+        ),
+        str(tmp_path),
+    )
+    assert res.ok is False
+    assert "identical" in res.output.lower()
+    assert "Updated" not in res.output
+    assert target.read_text(encoding="utf-8") == original
+
+
+def test_edit_returns_changed_lines_with_surrounding_context(tmp_path: Path) -> None:
+    target = tmp_path / "pricing.py"
+    target.write_text(
+        "def apply_discount(price: float, percent: float) -> float:\n"
+        '    """Apply a percentage discount (0-100) and round to 2 decimals."""\n'
+        "    if price < 0:\n"
+        '        raise ValueError("price must be >= 0")\n'
+        "    if not 0 <= percent <= 100:\n"
+        '        raise ValueError("percent must be between 0 and 100")\n'
+        "    return round(price - (percent / 100), 2)\n",
+        encoding="utf-8",
+    )
+
+    tool = EditTool()
+    res = tool.run(
+        EditInput(
+            path="pricing.py",
+            old_text="    return round(price - (percent / 100), 2)",
+            new_text="return round(price - (price * percent / 100), 2)",
+        ),
+        str(tmp_path),
+    )
+    assert res.ok is True
+    assert "Updated 'pricing.py'." in res.output
+    assert "5:     if not 0 <= percent <= 100:" in res.output
+    assert '6:         raise ValueError("percent must be between 0 and 100")' in res.output
+    assert "7: return round(price - (price * percent / 100), 2)" in res.output
