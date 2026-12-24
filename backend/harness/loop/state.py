@@ -23,6 +23,7 @@ class LoopState:
     call_result_counts: dict[str, int] = field(default_factory=dict)
     changed_files: list[str] = field(default_factory=list)
     completed_by: str = "none"
+    paused_seconds: float = 0.0
 
     def record_usage(self, usage: Usage) -> None:
         self.total_tokens += usage.input_tokens + usage.output_tokens

@@ -65,6 +65,7 @@ def _format_task_message(config: AgentConfig, inputs: BaseModel) -> str:
 
 
 _SECRET_KEY_PARTS = ("api_key", "token", "secret", "password", "authorization")
+_MAX_LOGGED_OUTPUT_CHARS = 100_000
 
 
 def _sanitize_tool_args(args: dict[str, Any]) -> dict[str, Any]:
@@ -314,16 +315,29 @@ def _handle_reply_tools(
                 "content": trimmed_output,
             }
         )
-        _emit(
-            ctx.events,
-            "tool_result",
-            {
+        tool_output_len = len(result.output)
+        if tool_output_len > _MAX_LOGGED_OUTPUT_CHARS:
+            logged_output = trim_output(
+                result.output,
+                head_chars=_MAX_LOGGED_OUTPUT_CHARS // 2,
+                tail_chars=_MAX_LOGGED_OUTPUT_CHARS // 2,
+            )
+            tool_event: dict[str, Any] = {
                 "call": call.name,
                 "ok": result.ok,
                 "args": _sanitize_tool_args(call.args),
-                "output": trim_output(result.output, head_chars=400, tail_chars=400),
-            },
-        )
+                "output": logged_output,
+                "output_length": tool_output_len,
+                "output_truncated": True,
+            }
+        else:
+            tool_event = {
+                "call": call.name,
+                "ok": result.ok,
+                "args": _sanitize_tool_args(call.args),
+                "output": result.output,
+            }
+        _emit(ctx.events, "tool_result", tool_event)
 
         if call.name == "finish":
             if result.ok:
@@ -473,6 +487,8 @@ def run_agent(
     schemas = _tool_schemas(ctx.tools, config.tools)
 
     while True:
+        if hasattr(ctx.model, "pop_paused_seconds"):
+            state.paused_seconds += float(ctx.model.pop_paused_seconds())
         stop_reason = check_limits(state, config.limits, clock())
         if stop_reason is not None:
             return _blocked(state, stop_reason)
@@ -499,7 +515,11 @@ def run_agent(
                 max_tokens=effective_max_tokens,
             )
         except Exception as exc:  # noqa: BLE001 - fatal model boundary
+            if hasattr(ctx.model, "pop_paused_seconds"):
+                state.paused_seconds += float(ctx.model.pop_paused_seconds())
             return _failed(state, f"Model call failed: {exc}")
+        if hasattr(ctx.model, "pop_paused_seconds"):
+            state.paused_seconds += float(ctx.model.pop_paused_seconds())
         state.record_usage(reply.usage)
         rejected = _is_rejected_reply(reply)
         model_event: dict[str, Any] = {

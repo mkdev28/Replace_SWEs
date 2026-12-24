@@ -28,8 +28,15 @@ from backend.harness.adapters.openai_compat import (
 )
 from backend.harness.checks.runner import CheckSpec, run_checks
 from backend.harness.cli import CliFinishOutput, TaskInput
-from backend.harness.config import _parse_config_file, load_agent_config
+from backend.harness.config import (
+    ModelSpec,
+    _parse_config_file,
+    load_agent_config,
+    load_models,
+)
+from backend.harness.context.trim import estimate_tokens, trim_tool_history
 from backend.harness.events.jsonl import JsonlEventLogger, read_events
+from backend.harness.loop.pacing import ModelPacer
 from backend.harness.loop.runner import run_agent
 from backend.harness.sandbox.local import LocalSandbox
 from backend.harness.tools import (
@@ -56,7 +63,32 @@ FIRST_THREE_TASKS: tuple[str, ...] = (
 )
 DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_API_KEY_ENV = "GROQ_API_KEY"
+PROVIDER_DEFAULTS: dict[str, tuple[str, str]] = {
+    "groq": (DEFAULT_GROQ_BASE_URL, DEFAULT_API_KEY_ENV),
+    "nvidia": ("https://integrate.api.nvidia.com/v1", "NVIDIA_API_KEY"),
+    "gemini": (
+        "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "GEMINI_API_KEY",
+    ),
+}
 MAX_RETRY_AFTER_S = 60.0
+DEFAULT_RETRY_AFTER_BUFFER_S = 2.0
+
+
+def resolve_provider_endpoint(
+    provider: str,
+    *,
+    base_url: str | None = None,
+    api_key_env: str | None = None,
+) -> tuple[str, str]:
+    """Resolve (base_url, api_key_env) from provider defaults with explicit overrides."""
+    default_url, default_key_env = PROVIDER_DEFAULTS.get(
+        provider.lower(),
+        (DEFAULT_GROQ_BASE_URL, DEFAULT_API_KEY_ENV),
+    )
+    resolved_url = base_url if base_url is not None else default_url
+    resolved_key_env = api_key_env if api_key_env is not None else default_key_env
+    return resolved_url, resolved_key_env
 
 logger = logging.getLogger(__name__)
 
@@ -182,6 +214,123 @@ class _AllowAllPolicy:
         return Decision(action="allow")
 
 
+class _PacedTrimmingAdapter:
+    """Applies per-model history trimming, rolling TPM/ITPM pacing, and step delay."""
+
+    def __init__(
+        self,
+        inner: ModelAdapter,
+        *,
+        spec: ModelSpec,
+        pacer: ModelPacer,
+        step_delay_s: float = 0.0,
+        call_report_out: TextIO | None = None,
+    ) -> None:
+        self._inner = inner
+        self._spec = spec
+        self._pacer = pacer
+        self._step_delay_s = max(0.0, step_delay_s)
+        self._call_report_out = call_report_out
+        self._call_index = 0
+        self._last_retry_wait_s = 0.0
+        self._pending_paused_s = 0.0
+
+    def record_retry_wait(self, seconds: float) -> None:
+        if seconds > 0:
+            self._last_retry_wait_s += seconds
+            self._pending_paused_s += seconds
+            self._pacer.record_external_wait(seconds)
+
+    def pop_paused_seconds(self) -> float:
+        pacer_paused = self._pacer.pop_paused_seconds()
+        local_paused = self._pending_paused_s
+        self._pending_paused_s = 0.0
+        return max(pacer_paused, local_paused)
+
+    def _exceeds_empty_window(self, est_in: int, est_out: int) -> bool:
+        if (
+            self._spec.tokens_per_minute is not None
+            and (est_in + est_out) > self._spec.tokens_per_minute
+        ):
+            return True
+        return (
+            self._spec.input_tokens_per_minute is not None
+            and est_in > self._spec.input_tokens_per_minute
+        )
+
+    def call(
+        self,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]],
+        *,
+        model: str,
+        max_tokens: int,
+        temperature: float = 0.0,
+    ) -> ModelReply:
+        self._call_index += 1
+        self._last_retry_wait_s = 0.0
+        send_messages, trimmed_count = trim_tool_history(
+            messages,
+            tools,
+            threshold_tokens=self._spec.trim_threshold_tokens,
+            keep_recent_tool_calls=self._spec.keep_recent_tool_calls,
+        )
+        est_in = estimate_tokens(send_messages, tools)
+        est_out = self._pacer.estimate_output_tokens(
+            model,
+            output_reserve_tokens=self._spec.output_reserve_tokens,
+            max_tokens=max_tokens,
+        )
+        if self._exceeds_empty_window(est_in, est_out):
+            forced_messages, forced_trimmed = trim_tool_history(
+                send_messages,
+                tools,
+                threshold_tokens=self._spec.trim_threshold_tokens,
+                keep_recent_tool_calls=self._spec.keep_recent_tool_calls,
+                force=True,
+            )
+            if forced_trimmed > 0:
+                send_messages = forced_messages
+                trimmed_count += forced_trimmed
+                est_in = estimate_tokens(send_messages, tools)
+
+        ticket = self._pacer.acquire(
+            model,
+            estimated_input_tokens=est_in,
+            estimated_output_tokens=est_out,
+            tokens_per_minute=self._spec.tokens_per_minute,
+            input_tokens_per_minute=self._spec.input_tokens_per_minute,
+            step_delay_s=self._step_delay_s,
+        )
+        try:
+            reply = self._inner.call(
+                send_messages,
+                tools,
+                model=model,
+                max_tokens=max_tokens,
+                temperature=temperature,
+            )
+        except Exception:
+            self._pacer.release(ticket, actual_input_tokens=0, actual_output_tokens=0)
+            raise
+        self._pacer.release(
+            ticket,
+            actual_input_tokens=reply.usage.input_tokens,
+            actual_output_tokens=reply.usage.output_tokens,
+        )
+        waited_s = ticket.waited_s + self._last_retry_wait_s
+        if self._call_report_out is not None:
+            print(
+                f"call step={self._call_index} "
+                f"in={reply.usage.input_tokens} "
+                f"out={reply.usage.output_tokens} "
+                f"waited={waited_s:.2f}s "
+                f"trimmed={trimmed_count}",
+                file=self._call_report_out,
+            )
+        return reply
+
+
 class _CostTrackingAdapter:
     """Wraps a ModelAdapter to record per-call token and currency cost."""
 
@@ -189,6 +338,11 @@ class _CostTrackingAdapter:
         self._inner = inner
         self._meter = meter
         self._model_id = model_id
+
+    def pop_paused_seconds(self) -> float:
+        if hasattr(self._inner, "pop_paused_seconds"):
+            return float(self._inner.pop_paused_seconds())
+        return 0.0
 
     def call(
         self,
@@ -261,8 +415,10 @@ def make_rate_limit_transport(
     max_429_retries: int = 3,
     base_delay_s: float = 1.0,
     max_wait_s: float = MAX_RETRY_AFTER_S,
+    retry_after_buffer_s: float = DEFAULT_RETRY_AFTER_BUFFER_S,
     sleep_fn: Callable[[float], None] = time.sleep,
     now_fn: Callable[[], float] = time.time,
+    on_wait: Callable[[float], None] | None = None,
     raw_http: RawHttpFn | None = None,
 ) -> Transport:
     """Build an OpenAICompatibleAdapter transport that respects Retry-After on HTTP 429."""
@@ -303,12 +459,13 @@ def make_rate_limit_transport(
                 )
             normalized_headers = {k.lower(): v for k, v in resp_headers.items()}
             raw_retry_after = normalized_headers.get("retry-after")
-            wait_s = _parse_retry_after(
+            base_wait = _parse_retry_after(
                 raw_retry_after,
                 default_s=base_delay_s * (2**attempt),
                 max_wait_s=max_wait_s,
                 now=now_fn(),
             )
+            wait_s = min(base_wait + max(0.0, retry_after_buffer_s), max_wait_s)
             logger.warning(
                 "HTTP 429 rate limited (attempt %d/%d, retry_after=%r, wait=%.2fs): %s",
                 attempt + 1,
@@ -317,6 +474,8 @@ def make_rate_limit_transport(
                 wait_s,
                 detail,
             )
+            if on_wait is not None:
+                on_wait(wait_s)
             sleep_fn(wait_s)
         raise AdapterError("Rate-limit retry loop exited unexpectedly.")
 
@@ -499,41 +658,69 @@ def run_eval_task(
     prices_path: Path = Path("configs/prices.yaml"),
     evals_root: Path = Path("evals"),
     log_dir: Path = Path(".harness_logs"),
-    base_url: str = DEFAULT_GROQ_BASE_URL,
-    api_key_env: str = DEFAULT_API_KEY_ENV,
+    base_url: str | None = None,
+    api_key_env: str | None = None,
     max_429_retries: int = 3,
+    step_delay_s: float = 0.0,
+    pacer: ModelPacer | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    call_report_out: TextIO | None = None,
     run_id: str | None = None,
 ) -> FirstRunResult:
     """Run one eval task end-to-end and verify hidden tests in a separate sandbox."""
-    started = time.monotonic()
+    started = clock()
     resolved_run_id = run_id or f"run_{task_id}_{uuid.uuid4().hex[:8]}"
     task = load_eval_task(task_id, evals_root=evals_root)
 
     loaded = load_agent_config(agent_config_path, models_path=models_path)
-    models_cfg_data = _parse_config_file(models_path)
-    models_map = models_cfg_data.get("models", {})
-    if model_alias not in models_map:
+    models_cfg = load_models(models_path)
+    if model_alias not in models_cfg.models:
         raise ValueError(f"Unknown model alias '{model_alias}' in {models_path}")
-    model_id = str(models_map[model_alias]["model_id"])
+    model_spec = models_cfg.models[model_alias]
+    model_id = model_spec.model_id
 
     prices = load_prices(prices_path)
     meter = CostMeter(prices)
+    active_pacer = pacer or ModelPacer(clock=clock, sleep=sleep_fn)
+    active_pacer.reset_run_output_guess(model_id)
 
+    paced_adapter: _PacedTrimmingAdapter | None = None
     if adapter is not None:
         raw_adapter: ModelAdapter = adapter
     elif use_fake:
         raw_adapter = _build_fake_task_adapter(task_id)
     else:
-        api_key = resolve_api_key(api_key_env)
-        transport = make_rate_limit_transport(max_429_retries=max_429_retries)
-        raw_adapter = OpenAICompatibleAdapter(
+        resolved_base_url, resolved_api_key_env = resolve_provider_endpoint(
+            model_spec.provider,
             base_url=base_url,
+            api_key_env=api_key_env,
+        )
+        api_key = resolve_api_key(resolved_api_key_env)
+        transport = make_rate_limit_transport(
+            max_429_retries=max_429_retries,
+            sleep_fn=sleep_fn,
+            on_wait=lambda s: (
+                paced_adapter.record_retry_wait(s)
+                if paced_adapter is not None
+                else active_pacer.record_external_wait(s)
+            ),
+        )
+        raw_adapter = OpenAICompatibleAdapter(
+            base_url=resolved_base_url,
             api_key=api_key,
             max_retries=0,
             transport=transport,
         )
 
-    tracked_adapter = _CostTrackingAdapter(raw_adapter, meter, model_id)
+    paced_adapter = _PacedTrimmingAdapter(
+        raw_adapter,
+        spec=model_spec,
+        pacer=active_pacer,
+        step_delay_s=step_delay_s,
+        call_report_out=call_report_out,
+    )
+    tracked_adapter = _CostTrackingAdapter(paced_adapter, meter, model_id)
     check_commands = task.checks or loaded.config.checks
     check_specs = _to_check_specs(check_commands)
     effective_limits = task.limits or loaded.config.limits
@@ -587,7 +774,8 @@ def run_eval_task(
                 run_checks(check_specs, sb) if sb is not None else []
             ),
             output_models={"CliFinishOutput": CliFinishOutput},
-            max_tokens=int(models_map[model_alias].get("max_tokens", 8192)),
+            clock=clock,
+            max_tokens=model_spec.max_tokens,
             run_id=resolved_run_id,
         )
 
@@ -678,7 +866,7 @@ def run_eval_task(
         output_tokens=meter.total_output_tokens,
         cost_usd=meter.total_cost_usd,
         cost_inr=meter.total_cost_inr,
-        duration_s=time.monotonic() - started,
+        duration_s=clock() - started,
         log_path=str(log_path),
         reason=run_result.reason,
         last_model_message=last_model_message,
@@ -752,23 +940,29 @@ def run_first_three(
     task_ids: Sequence[str] = FIRST_THREE_TASKS,
     adapter_factory: Callable[[str], ModelAdapter] | None = None,
     use_fake: bool = False,
+    models_path: Path = Path("configs/models.yaml"),
     log_dir: Path = Path(".harness_logs"),
-    base_url: str = DEFAULT_GROQ_BASE_URL,
-    api_key_env: str = DEFAULT_API_KEY_ENV,
+    base_url: str | None = None,
+    api_key_env: str | None = None,
     max_429_retries: int = 3,
     inter_task_delay_s: float = 0.0,
+    step_delay_s: float = 0.0,
+    clock: Callable[[], float] = time.monotonic,
     sleep_fn: Callable[[float], None] = time.sleep,
+    pacer: ModelPacer | None = None,
+    call_report_out: TextIO | None = None,
 ) -> ModelComparison:
     """Run eval tasks sequentially on one model with fault tolerance and quota stop."""
     results: list[FirstRunResult] = []
     tasks_not_run: list[str] = []
     stopped_reason = ""
     delay = max(0.0, inter_task_delay_s)
+    shared_pacer = pacer or ModelPacer(clock=clock, sleep=sleep_fn)
 
     for idx, task_id in enumerate(task_ids):
         if idx > 0 and delay > 0:
             sleep_fn(delay)
-        started = time.monotonic()
+        started = clock()
         try:
             injected = adapter_factory(task_id) if adapter_factory is not None else None
             res = run_eval_task(
@@ -776,10 +970,16 @@ def run_first_three(
                 model_alias=model_alias,
                 adapter=injected,
                 use_fake=use_fake,
+                models_path=models_path,
                 log_dir=log_dir,
                 base_url=base_url,
                 api_key_env=api_key_env,
                 max_429_retries=max_429_retries,
+                step_delay_s=step_delay_s,
+                pacer=shared_pacer,
+                clock=clock,
+                sleep_fn=sleep_fn,
+                call_report_out=call_report_out,
             )
         except Exception as exc:  # noqa: BLE001 - isolate task crash from batch
             reason = f"{type(exc).__name__}: {exc}"
@@ -789,7 +989,7 @@ def run_first_three(
                 model_id=model_alias,
                 reason=reason,
                 log_dir=log_dir,
-                duration_s=time.monotonic() - started,
+                duration_s=clock() - started,
             )
             results.append(res)
             if _is_daily_quota_failure(exc, str(exc)):
@@ -844,14 +1044,28 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Use deterministic offline FakeModelAdapter instead of Groq.",
     )
     parser.add_argument("--log-dir", default=".harness_logs", help="Directory for JSONL logs.")
-    parser.add_argument("--base-url", default=DEFAULT_GROQ_BASE_URL, help="OpenAI-compatible URL.")
-    parser.add_argument("--api-key-env", default=DEFAULT_API_KEY_ENV, help="API key env var.")
+    parser.add_argument(
+        "--base-url",
+        default=None,
+        help="Optional override for OpenAI-compatible provider base URL.",
+    )
+    parser.add_argument(
+        "--api-key-env",
+        default=None,
+        help="Optional override for API key env var name.",
+    )
     parser.add_argument("--max-429-retries", type=int, default=3, help="Max 429 retries.")
     parser.add_argument(
         "--task-delay-s",
         type=float,
         default=0.0,
         help="Pause in seconds between consecutive tasks.",
+    )
+    parser.add_argument(
+        "--step-delay-s",
+        type=float,
+        default=0.0,
+        help="Minimum gap in seconds between consecutive model calls inside a task.",
     )
     return parser
 
@@ -874,6 +1088,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None) -> int:
             api_key_env=args.api_key_env,
             max_429_retries=args.max_429_retries,
             inter_task_delay_s=args.task_delay_s,
+            step_delay_s=args.step_delay_s,
+            call_report_out=out,
         )
         for res in comparison.results:
             cost_str = format_cost(res.cost_usd, res.cost_inr)

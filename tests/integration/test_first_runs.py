@@ -344,7 +344,7 @@ def test_rate_limit_429_respects_retry_after_and_is_bounded(tmp_path: Path) -> N
         max_tokens=64,
     )
     assert reply.text == "ok"
-    assert sleeps == [3.0]
+    assert sleeps == [5.0]
 
     # Exhausting 429 retries fails cleanly without leaking API key and leaves logs valid
     exhaust_sleeps: list[float] = []
@@ -368,7 +368,7 @@ def test_rate_limit_429_respects_retry_after_and_is_bounded(tmp_path: Path) -> N
     assert res.passed is False
     assert "429" in res.reason
     assert "secret-test-key-never-log" not in res.reason
-    assert exhaust_sleeps == [1.0, 1.0]
+    assert exhaust_sleeps == [3.0, 3.0]
 
     log_text = Path(res.log_path).read_text(encoding="utf-8")
     assert "secret-test-key-never-log" not in log_text
@@ -883,8 +883,8 @@ def test_rate_limit_transport_http_date_invalid_header_and_daily_quota(
     ):
         transport("https://example.com", {}, {}, 10.0)
 
-    # http_date is 9s ahead -> capped to 5.0; attempt 1 missing -> 2.0*2=4.0; attempt 2 invalid -> 2.0*4=8.0 capped to 5.0
-    assert sleeps == [5.0, 4.0, 5.0]
+    # http_date is 9s ahead (+2s buffer -> capped to 5.0); attempt 1 missing -> 4.0+2.0 capped to 5.0; attempt 2 invalid -> 8.0+2.0 capped to 5.0
+    assert sleeps == [5.0, 5.0, 5.0]
     assert exc_info.value.attempts == 4
     assert any("attempt 1/3" in r.getMessage() for r in caplog.records)
     assert any("TPM final" in r.getMessage() for r in caplog.records)
@@ -1137,6 +1137,49 @@ def test_three_independent_results_combinations(tmp_path: Path) -> None:
     assert batch.results[0].completed_by == "none"
     assert batch.results[0].run_status == "failed"
     assert batch.results[0].passed is False
+
+
+def test_provider_endpoint_routing_and_missing_keys(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from backend.harness.loop.first_runs import resolve_provider_endpoint
+
+    assert resolve_provider_endpoint("groq") == (
+        "https://api.groq.com/openai/v1",
+        "GROQ_API_KEY",
+    )
+    assert resolve_provider_endpoint("nvidia") == (
+        "https://integrate.api.nvidia.com/v1",
+        "NVIDIA_API_KEY",
+    )
+    assert resolve_provider_endpoint("gemini") == (
+        "https://generativelanguage.googleapis.com/v1beta/openai/",
+        "GEMINI_API_KEY",
+    )
+    assert resolve_provider_endpoint(
+        "nvidia",
+        base_url="https://override.example/v1",
+        api_key_env="CUSTOM_KEY",
+    ) == ("https://override.example/v1", "CUSTOM_KEY")
+
+    monkeypatch.delenv("NVIDIA_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="NVIDIA_API_KEY"):
+        run_eval_task(
+            "fix-pagination-001",
+            model_alias="nvidia-test",
+            use_fake=False,
+            log_dir=tmp_path / "logs_nv",
+        )
+
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    with pytest.raises(RuntimeError, match="GEMINI_API_KEY"):
+        run_eval_task(
+            "fix-pagination-001",
+            model_alias="gemini-test",
+            use_fake=False,
+            log_dir=tmp_path / "logs_gm",
+        )
 
 
 @pytest.mark.skipif(
