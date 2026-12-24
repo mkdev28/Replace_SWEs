@@ -1,7 +1,6 @@
 import argparse
 import json
 import os
-import re
 import shlex
 import shutil
 import sys
@@ -168,112 +167,6 @@ class _AllowAllPolicy:
 
     def check(self, agent: str, call: ToolCall) -> Decision:
         return Decision(action="allow")
-
-
-_TOOL_VALIDATION_RE = re.compile(
-    r"parameters for tool (?P<tool>[\w.-]+) did not match schema:\s*"
-    r"(?:errors:\s*\[(?P<errors_bracket>.+?)\]|(?P<errors_plain>[^\"{}]+))",
-    re.IGNORECASE,
-)
-_UNKNOWN_TOOL_RE = re.compile(
-    r"attempted to call tool ['\"]?(?P<tool>[^'\"\s]+)['\"]?",
-    re.IGNORECASE,
-)
-
-
-def _extract_tool_names(tools: list[dict[str, Any]] | None) -> list[str]:
-    names: list[str] = []
-    for entry in tools or []:
-        fn = entry.get("function") if isinstance(entry, dict) else None
-        name = fn.get("name") if isinstance(fn, dict) else None
-        if isinstance(name, str) and name:
-            names.append(name)
-    return names
-
-
-def _format_tool_validation_feedback(
-    msg: str,
-    tools: list[dict[str, Any]] | None = None,
-) -> str:
-    """Build targeted feedback from provider-side tool-schema validation errors."""
-    unknown_match = _UNKNOWN_TOOL_RE.search(msg)
-    if unknown_match:
-        bad_tool = unknown_match.group("tool")
-        available = _extract_tool_names(tools)
-        available_note = (
-            f" Available tools: {', '.join(available)}."
-            if available
-            else ""
-        )
-        return (
-            f"Tool '{bad_tool}' is not available.{available_note} "
-            "Respond with a valid structured tool call."
-        )
-
-    match = _TOOL_VALIDATION_RE.search(msg)
-    if match:
-        tool = match.group("tool")
-        errors = (match.group("errors_bracket") or match.group("errors_plain") or "").strip()
-        param_match = re.search(r"/([A-Za-z0-9_.-]+)", errors)
-        param = param_match.group(1) if param_match else None
-        target_desc = f"parameter '{param}'" if param else "arguments"
-        unit_hint = (
-            " `timeout_s` is measured in SECONDS (integer 1-300, default 30), "
-            "NOT milliseconds. Omit `timeout_s` to use the default."
-            if param == "timeout_s"
-            else ""
-        )
-        return (
-            f"Tool call validation failed for tool '{tool}' ({target_desc}): {errors}. "
-            f"Retry '{tool}' with valid JSON arguments matching its schema.{unit_hint}"
-        )
-    return (
-        f"Your previous tool call failed schema validation ({msg}). "
-        "Retry with valid JSON arguments matching the tool schema."
-    )
-
-
-class _ToolValidationRepairAdapter:
-    """Retries Groq HTTP 400 tool_use_failed / schema validation errors with feedback."""
-
-    def __init__(self, inner: ModelAdapter, *, max_repairs: int = 1) -> None:
-        self._inner = inner
-        self._max_repairs = max_repairs
-
-    def call(
-        self,
-        messages: list[dict[str, Any]],
-        tools: list[dict[str, Any]],
-        *,
-        model: str,
-        max_tokens: int,
-        temperature: float = 0.0,
-    ) -> ModelReply:
-        current_messages = list(messages)
-        for attempt in range(self._max_repairs + 1):
-            try:
-                return self._inner.call(
-                    current_messages,
-                    tools,
-                    model=model,
-                    max_tokens=max_tokens,
-                    temperature=temperature,
-                )
-            except AdapterError as exc:
-                msg = str(exc)
-                is_tool_validation = (
-                    "tool_use_failed" in msg or "Tool call validation failed" in msg
-                )
-                if not is_tool_validation or attempt >= self._max_repairs:
-                    raise
-                current_messages = [
-                    *current_messages,
-                    {
-                        "role": "user",
-                        "content": _format_tool_validation_feedback(msg, tools),
-                    },
-                ]
-        raise AdapterError("Tool validation repair loop exited unexpectedly.")
 
 
 class _CostTrackingAdapter:
@@ -554,13 +447,11 @@ def run_eval_task(
     else:
         api_key = resolve_api_key(api_key_env)
         transport = make_rate_limit_transport(max_429_retries=max_429_retries)
-        raw_adapter = _ToolValidationRepairAdapter(
-            OpenAICompatibleAdapter(
-                base_url=base_url,
-                api_key=api_key,
-                max_retries=0,
-                transport=transport,
-            )
+        raw_adapter = OpenAICompatibleAdapter(
+            base_url=base_url,
+            api_key=api_key,
+            max_retries=0,
+            transport=transport,
         )
 
     tracked_adapter = _CostTrackingAdapter(raw_adapter, meter, model_id)

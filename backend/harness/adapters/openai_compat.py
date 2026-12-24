@@ -33,18 +33,93 @@ class _ToolUseFailedError(MalformedToolCallError):
         code: str,
         failed_generation: str,
         repair_message: str,
+        has_failed_generation: bool = False,
     ) -> None:
         super().__init__(message)
         self.code = code
         self.failed_generation = failed_generation
         self.repair_message = repair_message
+        self.has_failed_generation = has_failed_generation
 
 
+_TOOL_VALIDATION_RE = re.compile(
+    r"parameters for tool (?P<tool>[\w.-]+) did not match schema:\s*"
+    r"(?:errors:\s*\[(?P<errors_bracket>.+?)\]|(?P<errors_plain>[^\"{}]+))",
+    re.IGNORECASE,
+)
 _UNKNOWN_TOOL_RE = re.compile(
     r"attempted to call tool ['\"]?(?P<tool>[^'\"\s]+)['\"]?",
     re.IGNORECASE,
 )
 _RECOVERABLE_GROQ_CODES = frozenset({"tool_use_failed", "output_parse_failed"})
+
+
+def _extract_tool_names(tools: list[dict[str, Any]] | None) -> list[str]:
+    names: list[str] = []
+    for entry in tools or []:
+        fn = entry.get("function") if isinstance(entry, dict) else None
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if isinstance(name, str) and name:
+            names.append(name)
+    return names
+
+
+def _format_tool_validation_feedback(
+    err_msg: str,
+    tools: list[dict[str, Any]] | None = None,
+    *,
+    code: str = "",
+    has_failed_generation: bool = False,
+) -> str:
+    """Build targeted repair feedback for provider-side tool validation errors."""
+    unknown_match = _UNKNOWN_TOOL_RE.search(err_msg)
+    if unknown_match:
+        bad_tool = unknown_match.group("tool")
+        if bad_tool == "json":
+            return "There is no tool named json. Call finish."
+        available = _extract_tool_names(tools)
+        if available:
+            return (
+                f"Tool '{bad_tool}' is not available. "
+                f"Available tools: {', '.join(available)}. "
+                "Respond with a valid structured tool call."
+            )
+        return (
+            f"There is no tool named {bad_tool}. "
+            "Call a tool (call finish if the work is done)."
+        )
+
+    schema_match = _TOOL_VALIDATION_RE.search(err_msg)
+    if schema_match:
+        tool = schema_match.group("tool")
+        errors = (
+            schema_match.group("errors_bracket")
+            or schema_match.group("errors_plain")
+            or ""
+        ).strip()
+        param_match = re.search(r"/([A-Za-z0-9_.-]+)", errors)
+        param = param_match.group(1) if param_match else None
+        target_desc = f"parameter '{param}'" if param else "arguments"
+        unit_hint = (
+            " `timeout_s` is measured in SECONDS (integer 1-300, default 30), "
+            "NOT milliseconds. Omit `timeout_s` to use the default."
+            if param == "timeout_s"
+            else ""
+        )
+        return (
+            f"Tool call validation failed for tool '{tool}' ({target_desc}): {errors}. "
+            f"Retry '{tool}' with valid JSON arguments matching its schema.{unit_hint}"
+        )
+
+    if code == "output_parse_failed" or has_failed_generation:
+        return (
+            "Your previous output could not be parsed. "
+            "Call a tool (call finish if the work is done) with valid JSON object arguments."
+        )
+    return (
+        f"Your previous tool call was malformed ({err_msg}). "
+        "Retry with valid JSON object arguments."
+    )
 
 
 def _is_developer_agent(messages: list[dict[str, Any]]) -> bool:
@@ -55,7 +130,11 @@ def _is_developer_agent(messages: list[dict[str, Any]]) -> bool:
     return False
 
 
-def _parse_tool_use_failed(status: int, body: str) -> _ToolUseFailedError | None:
+def _parse_tool_use_failed(
+    status: int,
+    body: str,
+    tools: list[dict[str, Any]] | None = None,
+) -> _ToolUseFailedError | None:
     if status != 400:
         return None
     try:
@@ -67,10 +146,13 @@ def _parse_tool_use_failed(status: int, body: str) -> _ToolUseFailedError | None
             f"Model API error HTTP {status}: {body[:600]}",
             code="failed_generation",
             failed_generation=body[:400],
-            repair_message=(
-                "Your previous output could not be parsed. "
-                "Call a tool (call finish if the work is done) with valid JSON object arguments."
+            repair_message=_format_tool_validation_feedback(
+                "",
+                tools,
+                code="failed_generation",
+                has_failed_generation=True,
             ),
+            has_failed_generation=True,
         )
     error = data.get("error") if isinstance(data, dict) else None
     error_dict = error if isinstance(error, dict) else {}
@@ -90,31 +172,18 @@ def _parse_tool_use_failed(status: int, body: str) -> _ToolUseFailedError | None
         str(raw_failed_gen)[:400] if raw_failed_gen is not None else ""
     )
     err_msg = str(error_dict.get("message") or "")
-    match = _UNKNOWN_TOOL_RE.search(err_msg)
-    if match:
-        bad_tool = match.group("tool")
-        if bad_tool == "json":
-            repair_message = "There is no tool named json. Call finish."
-        else:
-            repair_message = (
-                f"There is no tool named {bad_tool}. "
-                "Call a tool (call finish if the work is done)."
-            )
-    elif code == "output_parse_failed" or has_failed_generation:
-        repair_message = (
-            "Your previous output could not be parsed. "
-            "Call a tool (call finish if the work is done) with valid JSON object arguments."
-        )
-    else:
-        repair_message = (
-            f"Your previous tool call was malformed ({err_msg}). "
-            "Retry with valid JSON object arguments."
-        )
+    repair_message = _format_tool_validation_feedback(
+        err_msg,
+        tools,
+        code=code,
+        has_failed_generation=has_failed_generation,
+    )
     return _ToolUseFailedError(
         f"Model API error HTTP {status}: {body[:600]}",
         code=code or "failed_generation",
         failed_generation=failed_generation,
         repair_message=repair_message,
+        has_failed_generation=has_failed_generation,
     )
 
 
@@ -216,6 +285,7 @@ class OpenAICompatibleAdapter:
         prices: dict[str, tuple[float, float]] | None = None,
         timeout_s: float = 60.0,
         max_retries: int = 3,
+        max_repairs: int = 1,
         base_delay_s: float = 1.0,
         transport: Transport | None = None,
         sleep: Callable[[float], None] | None = None,
@@ -225,6 +295,7 @@ class OpenAICompatibleAdapter:
         self._prices = prices
         self._timeout_s = timeout_s
         self._max_retries = max_retries
+        self._max_repairs = max(0, max_repairs)
         self._base_delay_s = base_delay_s
         self._transport = transport or _default_transport
         self._sleep = sleep or time.sleep
@@ -271,7 +342,7 @@ class OpenAICompatibleAdapter:
                 )
 
             if status >= 400:
-                tool_use_failed = _parse_tool_use_failed(status, body)
+                tool_use_failed = _parse_tool_use_failed(status, body, tools)
                 if tool_use_failed is not None:
                     logger.warning(
                         "Rejected model output: code=%s failed_generation=%s",
@@ -294,52 +365,38 @@ class OpenAICompatibleAdapter:
         max_tokens: int,
         temperature: float = 0.0,
     ) -> ModelReply:
-        try:
-            return self._send_with_retries(
-                messages,
-                tools,
-                model=model,
-                max_tokens=max_tokens,
-                temperature=temperature,
-            )
-        except MalformedToolCallError as exc:
-            is_tool_use_failed = isinstance(exc, _ToolUseFailedError)
-            feedback = (
-                exc.repair_message
-                if is_tool_use_failed
-                else (
-                    f"Your previous tool call was malformed ({exc}). "
-                    "Retry with valid JSON object arguments."
-                )
-            )
-            repair_messages = [
-                *messages,
-                {"role": "user", "content": feedback},
-            ]
+        current_messages = list(messages)
+        for attempt in range(self._max_repairs + 1):
             try:
                 return self._send_with_retries(
-                    repair_messages,
+                    current_messages,
                     tools,
                     model=model,
                     max_tokens=max_tokens,
                     temperature=temperature,
                 )
-            except MalformedToolCallError as retry_exc:
-                if is_tool_use_failed:
-                    final_code = (
-                        retry_exc.code
-                        if isinstance(retry_exc, _ToolUseFailedError)
-                        else exc.code
+            except MalformedToolCallError as exc:
+                is_tool_use_failed = isinstance(exc, _ToolUseFailedError)
+                if attempt < self._max_repairs:
+                    feedback = (
+                        exc.repair_message
+                        if is_tool_use_failed
+                        else (
+                            f"Your previous tool call was malformed ({exc}). "
+                            "Retry with valid JSON object arguments."
+                        )
                     )
-                    final_fg = (
-                        retry_exc.failed_generation
-                        if isinstance(retry_exc, _ToolUseFailedError)
-                        else str(retry_exc)
-                    )
+                    current_messages = [
+                        *current_messages,
+                        {"role": "user", "content": feedback},
+                    ]
+                    continue
+                if is_tool_use_failed and exc.has_failed_generation:
                     return ModelReply(
-                        text=f"[rejected:{final_code}] failed_generation={final_fg}",
+                        text=f"[rejected:{exc.code}] failed_generation={exc.failed_generation}",
                         tool_calls=[],
                         usage=Usage(input_tokens=0, output_tokens=0, cost_usd=0.0),
-                        stop_reason=final_code,
+                        stop_reason=exc.code,
                     )
                 raise
+        raise AdapterError("Model API repair loop exited unexpectedly")

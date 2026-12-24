@@ -453,8 +453,6 @@ def test_default_raw_http_sets_custom_user_agent(monkeypatch: pytest.MonkeyPatch
 
 
 def test_tool_validation_400_retries_with_feedback() -> None:
-    from backend.harness.loop.first_runs import _ToolValidationRepairAdapter
-
     calls: list[list[dict]] = []
 
     def _transport(url, headers, payload, timeout_s):
@@ -499,13 +497,11 @@ def test_tool_validation_400_retries_with_feedback() -> None:
             ),
         )
 
-    adapter = _ToolValidationRepairAdapter(
-        OpenAICompatibleAdapter(
-            base_url="https://api.groq.com/openai/v1",
-            api_key="test-key",
-            max_retries=0,
-            transport=_transport,
-        )
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=0,
+        transport=_transport,
     )
     reply = adapter.call(
         [{"role": "user", "content": "list files"}],
@@ -523,7 +519,6 @@ def test_tool_validation_400_retries_with_feedback() -> None:
 
 def test_tool_validation_repair_for_run_timeout_is_targeted_and_bounded() -> None:
     from backend.harness.adapters.openai_compat import AdapterError
-    from backend.harness.loop.first_runs import _ToolValidationRepairAdapter
 
     timeout_err = json.dumps(
         {
@@ -572,13 +567,11 @@ def test_tool_validation_repair_for_run_timeout_is_targeted_and_bounded() -> Non
             ),
         )
 
-    adapter_ok = _ToolValidationRepairAdapter(
-        OpenAICompatibleAdapter(
-            base_url="https://api.groq.com/openai/v1",
-            api_key="test-key",
-            max_retries=0,
-            transport=_transport_recover,
-        )
+    adapter_ok = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=0,
+        transport=_transport_recover,
     )
     reply = adapter_ok.call(
         [{"role": "user", "content": "run tests"}],
@@ -602,13 +595,11 @@ def test_tool_validation_repair_for_run_timeout_is_targeted_and_bounded() -> Non
         calls_fail.append(list(payload["messages"]))
         return (400, timeout_err)
 
-    adapter_fail = _ToolValidationRepairAdapter(
-        OpenAICompatibleAdapter(
-            base_url="https://api.groq.com/openai/v1",
-            api_key="test-key",
-            max_retries=0,
-            transport=_transport_always_bad,
-        )
+    adapter_fail = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=0,
+        transport=_transport_always_bad,
     )
     with pytest.raises(AdapterError, match="timeout_s"):
         adapter_fail.call(
@@ -667,8 +658,6 @@ def test_tool_result_logs_sanitized_args_output_and_failure_details(
 
 
 def test_task_message_envelope_and_unknown_tool_repair(tmp_path: Path) -> None:
-    from backend.harness.loop.first_runs import _ToolValidationRepairAdapter
-
     # 1. Task message carries checks, limits, and structured-tool-call contract
     adapter = FakeModelAdapter(
         [
@@ -730,13 +719,11 @@ def test_task_message_envelope_and_unknown_tool_repair(tmp_path: Path) -> None:
             ),
         )
 
-    repair_adapter = _ToolValidationRepairAdapter(
-        OpenAICompatibleAdapter(
-            base_url="https://api.groq.com/openai/v1",
-            api_key="test-key",
-            max_retries=0,
-            transport=_transport,
-        )
+    repair_adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=0,
+        transport=_transport,
     )
     tools = [
         {"type": "function", "function": {"name": "alpha_tool"}},
