@@ -1,5 +1,6 @@
 from pydantic import ValidationError
 
+from backend.harness.policy.scrub import scrub_secrets
 from backend.harness.tools.path_guard import resolve_workspace_path
 from backend.harness.tools.registry import ToolRegistry
 from backend.harness.tools.write import WriteTool
@@ -46,4 +47,4 @@ class Dispatcher:
                         write_tool = None
                     if isinstance(write_tool, WriteTool):
                         write_tool.record_read(target)
-        return result
+        return ToolResult(ok=result.ok, output=scrub_secrets(result.output))
