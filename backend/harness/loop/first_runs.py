@@ -1,5 +1,6 @@
 import argparse
 import json
+import logging
 import os
 import shlex
 import shutil
@@ -17,8 +18,13 @@ from pydantic import BaseModel, Field
 from backend.harness.adapters.fake import FakeModelAdapter
 from backend.harness.adapters.openai_compat import (
     AdapterError,
+    DailyQuotaExceededError,
     OpenAICompatibleAdapter,
+    RateLimitError,
     Transport,
+    extract_provider_error_detail,
+    is_daily_quota_error,
+    parse_retry_after,
 )
 from backend.harness.checks.runner import CheckSpec, run_checks
 from backend.harness.cli import CliFinishOutput, TaskInput
@@ -51,6 +57,8 @@ FIRST_THREE_TASKS: tuple[str, ...] = (
 DEFAULT_GROQ_BASE_URL = "https://api.groq.com/openai/v1"
 DEFAULT_API_KEY_ENV = "GROQ_API_KEY"
 MAX_RETRY_AFTER_S = 60.0
+
+logger = logging.getLogger(__name__)
 
 RawHttpFn = Callable[
     [str, dict[str, str], dict[str, Any], float],
@@ -234,16 +242,14 @@ def _parse_retry_after(
     *,
     default_s: float,
     max_wait_s: float = MAX_RETRY_AFTER_S,
+    now: float | None = None,
 ) -> float:
-    if header_value is None:
-        return min(default_s, max_wait_s)
-    try:
-        parsed = float(header_value.strip())
-    except ValueError:
-        return min(default_s, max_wait_s)
-    if parsed < 0:
-        return 0.0
-    return min(parsed, max_wait_s)
+    return parse_retry_after(
+        header_value,
+        default_s=default_s,
+        max_wait_s=max_wait_s,
+        now=now,
+    )
 
 
 def make_rate_limit_transport(
@@ -252,6 +258,7 @@ def make_rate_limit_transport(
     base_delay_s: float = 1.0,
     max_wait_s: float = MAX_RETRY_AFTER_S,
     sleep_fn: Callable[[float], None] = time.sleep,
+    now_fn: Callable[[], float] = time.time,
     raw_http: RawHttpFn | None = None,
 ) -> Transport:
     """Build an OpenAICompatibleAdapter transport that respects Retry-After on HTTP 429."""
@@ -267,15 +274,44 @@ def make_rate_limit_transport(
             status, resp_headers, body = http_fn(url, headers, payload, timeout_s)
             if status != 429:
                 return status, body
+            detail = extract_provider_error_detail(body)
+            if is_daily_quota_error(body):
+                logger.warning(
+                    "Daily quota exhausted (HTTP 429) on attempt %d: %s",
+                    attempt + 1,
+                    detail,
+                )
+                raise DailyQuotaExceededError(
+                    f"Provider daily quota exhausted (HTTP 429): {detail}",
+                    attempts=attempt + 1,
+                    detail=detail,
+                )
             if attempt >= max_429_retries:
-                raise AdapterError(
-                    f"Groq rate limit (HTTP 429) persisted after {max_429_retries} retries."
+                logger.warning(
+                    "Rate limit (HTTP 429) persisted after %d retries: %s",
+                    max_429_retries,
+                    detail,
+                )
+                raise RateLimitError(
+                    f"Rate limit (HTTP 429) persisted after {max_429_retries} retries: {detail}",
+                    attempts=max_429_retries + 1,
+                    detail=detail,
                 )
             normalized_headers = {k.lower(): v for k, v in resp_headers.items()}
+            raw_retry_after = normalized_headers.get("retry-after")
             wait_s = _parse_retry_after(
-                normalized_headers.get("retry-after"),
+                raw_retry_after,
                 default_s=base_delay_s * (2**attempt),
                 max_wait_s=max_wait_s,
+                now=now_fn(),
+            )
+            logger.warning(
+                "HTTP 429 rate limited (attempt %d/%d, retry_after=%r, wait=%.2fs): %s",
+                attempt + 1,
+                max_429_retries,
+                raw_retry_after,
+                wait_s,
+                detail,
             )
             sleep_fn(wait_s)
         raise AdapterError("Rate-limit retry loop exited unexpectedly.")

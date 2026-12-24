@@ -842,6 +842,84 @@ def test_false_success_regression_rejected_finish_with_passing_checks(
             assert "[rejected:" not in str(msg.get("content", ""))
 
 
+def test_rate_limit_transport_http_date_invalid_header_and_daily_quota(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import email.utils
+    from datetime import UTC, datetime
+
+    from backend.harness.adapters.openai_compat import (
+        DailyQuotaExceededError,
+        RateLimitError,
+    )
+
+    fixed_now = datetime(2026, 12, 24, 12, 0, 0, tzinfo=UTC)
+    http_date = email.utils.format_datetime(
+        datetime(2026, 12, 24, 12, 0, 9, tzinfo=UTC), usegmt=True
+    )
+
+    # 1. HTTP-date Retry-After, then missing header (backoff), then invalid header (capped backoff)
+    responses = [
+        (429, {"Retry-After": http_date}, '{"error": {"message": "TPM 1"}}'),
+        (429, {}, '{"error": {"message": "TPM 2"}}'),
+        (429, {"Retry-After": "bogus"}, '{"error": {"message": "TPM 3"}}'),
+    ]
+    sleeps: list[float] = []
+    transport = make_rate_limit_transport(
+        max_429_retries=3,
+        base_delay_s=2.0,
+        max_wait_s=5.0,
+        sleep_fn=sleeps.append,
+        now_fn=lambda: fixed_now.timestamp(),
+        raw_http=lambda *_args: responses.pop(0) if responses else (
+            429,
+            {},
+            '{"error": {"message": "TPM final"}}',
+        ),
+    )
+    with (
+        caplog.at_level("WARNING", logger="backend.harness.loop.first_runs"),
+        pytest.raises(RateLimitError, match="TPM final") as exc_info,
+    ):
+        transport("https://example.com", {}, {}, 10.0)
+
+    # http_date is 9s ahead -> capped to 5.0; attempt 1 missing -> 2.0*2=4.0; attempt 2 invalid -> 2.0*4=8.0 capped to 5.0
+    assert sleeps == [5.0, 4.0, 5.0]
+    assert exc_info.value.attempts == 4
+    assert any("attempt 1/3" in r.getMessage() for r in caplog.records)
+    assert any("TPM final" in r.getMessage() for r in caplog.records)
+
+    # 2. Daily quota exhaustion stops immediately with 0 retries / 0 sleeps
+    daily_sleeps: list[float] = []
+    daily_calls = 0
+
+    def _daily_http(*_args):
+        nonlocal daily_calls
+        daily_calls += 1
+        return (
+            429,
+            {"Retry-After": "30"},
+            json.dumps(
+                {
+                    "error": {
+                        "message": "Rate limit reached on requests per day (RPD): Limit 1000.",
+                        "code": "rate_limit_exceeded",
+                    }
+                }
+            ),
+        )
+
+    daily_transport = make_rate_limit_transport(
+        max_429_retries=5,
+        sleep_fn=daily_sleeps.append,
+        raw_http=_daily_http,
+    )
+    with pytest.raises(DailyQuotaExceededError, match="requests per day"):
+        daily_transport("https://example.com", {}, {}, 10.0)
+    assert daily_calls == 1
+    assert daily_sleeps == []
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_REAL_MODEL") != "1" or not os.environ.get("GROQ_API_KEY"),
     reason="Opt-in real-model test: set RUN_REAL_MODEL=1 and GROQ_API_KEY to run.",

@@ -5,8 +5,12 @@ import pytest
 
 from backend.harness.adapters.openai_compat import (
     AdapterError,
+    DailyQuotaExceededError,
     MalformedToolCallError,
     OpenAICompatibleAdapter,
+    RateLimitError,
+    is_daily_quota_error,
+    parse_retry_after,
 )
 from backend.schemas.model import ModelAdapter
 
@@ -597,3 +601,89 @@ def test_openai_compat_sets_tool_choice_required_for_developer_agent() -> None:
         max_tokens=256,
     )
     assert captured_payloads[0]["tool_choice"] == "required"
+
+
+def test_parse_retry_after_supports_seconds_http_date_and_fallbacks() -> None:
+    import email.utils
+    from datetime import UTC, datetime
+
+    now_dt = datetime(2026, 12, 24, 12, 0, 0, tzinfo=UTC)
+    now_ts = now_dt.timestamp()
+
+    # Seconds format (clamped to max_wait_s)
+    assert parse_retry_after("7.5", default_s=1.0, max_wait_s=60.0, now=now_ts) == 7.5
+    assert parse_retry_after("120", default_s=1.0, max_wait_s=60.0, now=now_ts) == 60.0
+    assert parse_retry_after("-5", default_s=1.0, max_wait_s=60.0, now=now_ts) == 0.0
+
+    # HTTP-date format (future, capped, and past)
+    future_hdr = email.utils.format_datetime(
+        datetime(2026, 12, 24, 12, 0, 12, tzinfo=UTC), usegmt=True
+    )
+    assert parse_retry_after(future_hdr, default_s=1.0, max_wait_s=60.0, now=now_ts) == pytest.approx(12.0)
+    far_future_hdr = email.utils.format_datetime(
+        datetime(2026, 12, 24, 12, 5, 0, tzinfo=UTC), usegmt=True
+    )
+    assert parse_retry_after(far_future_hdr, default_s=1.0, max_wait_s=30.0, now=now_ts) == 30.0
+    past_hdr = email.utils.format_datetime(
+        datetime(2026, 12, 24, 11, 59, 50, tzinfo=UTC), usegmt=True
+    )
+    assert parse_retry_after(past_hdr, default_s=1.0, max_wait_s=60.0, now=now_ts) == 0.0
+
+    # Missing / invalid fall back to capped exponential default
+    assert parse_retry_after(None, default_s=4.0, max_wait_s=60.0, now=now_ts) == 4.0
+    assert parse_retry_after("", default_s=4.0, max_wait_s=60.0, now=now_ts) == 4.0
+    assert parse_retry_after("not-a-date", default_s=8.0, max_wait_s=5.0, now=now_ts) == 5.0
+    assert parse_retry_after("nan", default_s=2.0, max_wait_s=60.0, now=now_ts) == 2.0
+
+
+def test_openai_compat_stops_immediately_on_daily_quota_exhaustion() -> None:
+    daily_body = json.dumps(
+        {
+            "error": {
+                "message": "Rate limit reached for model on tokens per day (TPD): Limit 200000.",
+                "type": "tokens",
+                "code": "rate_limit_exceeded",
+            }
+        }
+    )
+    assert is_daily_quota_error(daily_body) is True
+    assert is_daily_quota_error('{"error": {"message": "tokens per minute (TPM)"}}') is False
+
+    calls = 0
+    sleeps: list[float] = []
+
+    def transport(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout_s: float
+    ) -> tuple[int, str]:
+        nonlocal calls
+        calls += 1
+        return 429, daily_body
+
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=5,
+        transport=transport,
+        sleep=sleeps.append,
+    )
+    with pytest.raises(DailyQuotaExceededError, match="tokens per day"):
+        adapter.call([{"role": "user", "content": "hi"}], [], model="m", max_tokens=16)
+    assert calls == 1
+    assert sleeps == []
+
+
+def test_openai_compat_caps_exponential_backoff_and_raises_rate_limit_error() -> None:
+    sleeps: list[float] = []
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://api.groq.com/openai/v1",
+        api_key="test-key",
+        max_retries=4,
+        base_delay_s=2.0,
+        max_wait_s=5.0,
+        transport=lambda u, h, p, t: (429, '{"error": {"message": "TPM limit"}}'),
+        sleep=sleeps.append,
+    )
+    with pytest.raises(RateLimitError, match="TPM limit") as exc_info:
+        adapter.call([{"role": "user", "content": "hi"}], [], model="m", max_tokens=16)
+    assert sleeps == [2.0, 4.0, 5.0, 5.0]
+    assert exc_info.value.attempts == 5

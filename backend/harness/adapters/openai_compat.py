@@ -1,10 +1,13 @@
+import email.utils
 import json
 import logging
+import math
 import re
 import time
 import urllib.error
 import urllib.request
 from collections.abc import Callable
+from datetime import UTC
 from typing import Any
 
 from backend.schemas.model import ModelReply, ToolCall, Usage
@@ -19,8 +22,97 @@ class AdapterError(RuntimeError):
     """Raised when a model call fails after retries or repair attempts."""
 
 
+class RateLimitError(AdapterError):
+    """Raised when HTTP 429 rate-limit retries are exhausted."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        attempts: int = 0,
+        detail: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.attempts = attempts
+        self.detail = detail
+
+
+class DailyQuotaExceededError(RateLimitError):
+    """Raised immediately when a provider reports daily quota exhaustion."""
+
+
 class MalformedToolCallError(AdapterError):
     """Raised when a model returns unparseable tool call arguments."""
+
+
+_DAILY_QUOTA_RE = re.compile(
+    r"(tokens per day|requests per day|\btpd\b|\brpd\b|"
+    r"daily quota|daily limit|quota exceeded for today|insufficient_quota)",
+    re.IGNORECASE,
+)
+
+
+def extract_provider_error_detail(body: str, max_chars: int = 300) -> str:
+    """Extract a concise, safe summary string from a provider error response body."""
+    try:
+        data = json.loads(body)
+    except json.JSONDecodeError:
+        return body.strip()[:max_chars]
+    if isinstance(data, dict):
+        err = data.get("error")
+        if isinstance(err, dict):
+            code = str(err.get("code") or "").strip()
+            msg = str(err.get("message") or "").strip()
+            if code and msg:
+                return f"{code}: {msg}"[:max_chars]
+            if msg:
+                return msg[:max_chars]
+            if code:
+                return code[:max_chars]
+        if isinstance(err, str):
+            return err[:max_chars]
+    return body.strip()[:max_chars]
+
+
+def is_daily_quota_error(body: str) -> bool:
+    """Return True when an HTTP 429 response indicates daily quota exhaustion."""
+    detail = extract_provider_error_detail(body, max_chars=800)
+    return bool(_DAILY_QUOTA_RE.search(detail) or _DAILY_QUOTA_RE.search(body))
+
+
+def parse_retry_after(
+    header_value: str | None,
+    *,
+    default_s: float,
+    max_wait_s: float = 60.0,
+    now: float | None = None,
+) -> float:
+    """Parse HTTP Retry-After header (seconds or HTTP-date), with capped fallback."""
+    fallback = min(max(0.0, default_s), max_wait_s)
+    if header_value is None:
+        return fallback
+    raw = header_value.strip()
+    if not raw:
+        return fallback
+    try:
+        parsed = float(raw)
+    except ValueError:
+        try:
+            dt = email.utils.parsedate_to_datetime(raw)
+        except (TypeError, ValueError, IndexError):
+            return fallback
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=UTC)
+        current = time.time() if now is None else now
+        delta = dt.timestamp() - current
+        if delta < 0:
+            return 0.0
+        return min(delta, max_wait_s)
+    if not math.isfinite(parsed):
+        return fallback
+    if parsed < 0:
+        return 0.0
+    return min(parsed, max_wait_s)
 
 
 class _ToolUseFailedError(MalformedToolCallError):
@@ -287,6 +379,7 @@ class OpenAICompatibleAdapter:
         max_retries: int = 3,
         max_repairs: int = 1,
         base_delay_s: float = 1.0,
+        max_wait_s: float = 60.0,
         transport: Transport | None = None,
         sleep: Callable[[float], None] | None = None,
     ) -> None:
@@ -297,6 +390,7 @@ class OpenAICompatibleAdapter:
         self._max_retries = max_retries
         self._max_repairs = max(0, max_repairs)
         self._base_delay_s = base_delay_s
+        self._max_wait_s = max_wait_s
         self._transport = transport or _default_transport
         self._sleep = sleep or time.sleep
 
@@ -334,11 +428,37 @@ class OpenAICompatibleAdapter:
                 raise AdapterError(f"Model API call timed out: {exc}") from exc
 
             if status == 429 or 500 <= status < 600:
+                if status == 429 and is_daily_quota_error(body):
+                    detail = extract_provider_error_detail(body)
+                    logger.warning(
+                        "Provider daily quota exhausted (HTTP 429): %s",
+                        detail,
+                    )
+                    raise DailyQuotaExceededError(
+                        f"Daily quota exhausted (HTTP 429): {detail}",
+                        attempts=attempt + 1,
+                        detail=detail,
+                    )
                 if attempt < self._max_retries:
-                    self._sleep(self._base_delay_s * (2**attempt))
+                    wait_s = min(self._base_delay_s * (2**attempt), self._max_wait_s)
+                    logger.warning(
+                        "Retrying model API after HTTP %d (attempt %d/%d, wait=%.2fs)",
+                        status,
+                        attempt + 1,
+                        self._max_retries,
+                        wait_s,
+                    )
+                    self._sleep(wait_s)
                     continue
+                detail = extract_provider_error_detail(body)
+                if status == 429:
+                    raise RateLimitError(
+                        f"Model API failed after {self._max_retries} retries (HTTP 429): {detail}",
+                        attempts=self._max_retries + 1,
+                        detail=detail,
+                    )
                 raise AdapterError(
-                    f"Model API failed after {self._max_retries} retries (HTTP {status})"
+                    f"Model API failed after {self._max_retries} retries (HTTP {status}): {detail}"
                 )
 
             if status >= 400:
