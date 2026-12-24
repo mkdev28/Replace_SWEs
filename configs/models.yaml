@@ -8,7 +8,12 @@
     "strong-planner": {
       "provider": "groq",
       "model_id": "openai/gpt-oss-120b",
-      "max_tokens": 8192
+      "max_tokens": 2048
+    },
+    "qwen-test": {
+      "provider": "groq",
+      "model_id": "qwen/qwen3.8-27b",
+      "max_tokens": 2048
     }
   }
 }

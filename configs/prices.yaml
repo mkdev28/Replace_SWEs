@@ -16,6 +16,10 @@
     "openai/gpt-oss-120b": {
       "input_per_1m_usd": 0.15,
       "output_per_1m_usd": 0.60
+    },
+    "qwen/qwen3.8-27b": {
+      "input_per_1m_usd": 0.80,
+      "output_per_1m_usd": 4.00
     }
   }
 }
