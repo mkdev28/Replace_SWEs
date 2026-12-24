@@ -7,9 +7,12 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from backend.harness.approvals import ApprovalManager, ApprovalPending
 from backend.harness.context.trim import trim_output
 from backend.harness.loop.limits import check_limits, remaining_max_tokens
 from backend.harness.loop.state import LoopState
+from backend.harness.sandbox.docker_sandbox import DEFAULT_PROTECTED_PATHS
+from backend.harness.sandbox.git_workspace import GitWorkspace, GitWorkspaceError
 from backend.harness.tools.dispatcher import Dispatcher
 from backend.harness.tools.registry import ToolRegistry
 from backend.schemas.config import AgentConfig
@@ -143,15 +146,108 @@ def _execute_tool(tools: Any, call: ToolCall, workspace: str) -> ToolResult:
     return ToolResult(ok=False, output=f"No tool dispatcher configured for '{call.name}'.")
 
 
-def _request_approval(approvals: Any, call: ToolCall) -> ToolResult:
+def _request_approval(
+    approvals: Any,
+    call: ToolCall,
+    *,
+    run_id: str = "",
+    agent: str = "",
+    reason: str = "",
+    project_id: str = "",
+    step: int = 0,
+) -> ToolResult:
     if approvals is None:
         return ToolResult(
             ok=False,
             output=f"Tool '{call.name}' requires approval, but no approval handler is configured.",
         )
+    if isinstance(approvals, ApprovalManager):
+        return approvals.request(
+            call,
+            run_id=run_id,
+            agent=agent,
+            reason=reason,
+            project_id=project_id,
+            step=step,
+        )
     if callable(approvals):
         return approvals(call)
     return approvals.request(call)
+
+
+def _finalize_result(
+    result: RunResult,
+    state: LoopState,
+    ctx: RunContext,
+    git_workspace: GitWorkspace | None,
+    protected_paths: tuple[str, ...],
+    project_id: str,
+) -> RunResult:
+    if git_workspace is None:
+        return result
+    try:
+        tampered = git_workspace.touched_protected_paths(protected_paths)
+        diff = git_workspace.diff()
+    except GitWorkspaceError as exc:
+        _emit(
+            ctx.events,
+            "error",
+            {
+                "stage": "git_workspace_error",
+                "project_id": project_id,
+                "step": state.steps,
+                "error": str(exc),
+            },
+        )
+        return result.model_copy(
+            update={
+                "status": "failed",
+                "branch": git_workspace.branch,
+                "reason": f"git_workspace_error: {exc}",
+            }
+        )
+
+    git_changed = list(diff.changed_files)
+    if tampered:
+        _emit(
+            ctx.events,
+            "error",
+            {
+                "stage": "protected_path_tamper",
+                "project_id": project_id,
+                "step": state.steps,
+                "paths": tampered,
+            },
+        )
+        return result.model_copy(
+            update={
+                "status": "failed",
+                "branch": git_workspace.branch,
+                "changed_files": git_changed,
+                "reason": f"protected_path_tampered: {', '.join(tampered)}",
+            }
+        )
+
+    updated = result.model_copy(
+        update={
+            "branch": git_workspace.branch,
+            "changed_files": git_changed,
+        }
+    )
+    if updated.status == "done":
+        _emit(
+            ctx.events,
+            "checkpoint",
+            {
+                "stage": "git_diff",
+                "branch": git_workspace.branch,
+                "base_commit": diff.base_commit,
+                "changed_files": git_changed,
+                "project_id": project_id,
+                "step": state.steps,
+            },
+        )
+    return updated
 
 
 def _blocked(state: LoopState, reason: str) -> RunResult:
@@ -195,7 +291,39 @@ def _evaluate_finish(
     state: LoopState,
     check_runner: CheckRunner | None,
     output_models: dict[str, type[BaseModel]] | None,
+    *,
+    git_workspace: GitWorkspace | None = None,
+    protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS,
+    project_id: str = "",
 ) -> RunResult | None:
+    if git_workspace is not None:
+        try:
+            tampered = git_workspace.touched_protected_paths(protected_paths)
+        except GitWorkspaceError as exc:
+            _emit(
+                ctx.events,
+                "error",
+                {
+                    "stage": "git_workspace_error",
+                    "project_id": project_id,
+                    "step": state.steps,
+                    "error": str(exc),
+                },
+            )
+            return _failed(state, f"git_workspace_error: {exc}")
+        if tampered:
+            _emit(
+                ctx.events,
+                "error",
+                {
+                    "stage": "protected_path_tamper",
+                    "project_id": project_id,
+                    "step": state.steps,
+                    "paths": tampered,
+                },
+            )
+            return _failed(state, f"protected_path_tampered: {', '.join(tampered)}")
+
     if output_models and config.output_model in output_models:
         model_cls = output_models[config.output_model]
         try:
@@ -257,6 +385,10 @@ def _handle_reply_tools(
     check_runner: CheckRunner | None,
     output_models: dict[str, type[BaseModel]] | None,
     no_progress_threshold: int,
+    *,
+    git_workspace: GitWorkspace | None = None,
+    protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS,
+    project_id: str = "",
 ) -> RunResult | None:
     if reply.text or reply.tool_calls:
         assistant_msg: dict[str, Any] = {
@@ -294,7 +426,18 @@ def _handle_reply_tools(
         if decision.action == "deny":
             result = ToolResult(ok=False, output=decision.reason or "Denied by policy.")
         elif decision.action == "ask":
-            result = _request_approval(ctx.approvals, call)
+            try:
+                result = _request_approval(
+                    ctx.approvals,
+                    call,
+                    run_id=state.run_id,
+                    agent=config.name,
+                    reason=decision.reason,
+                    project_id=project_id,
+                    step=state.steps,
+                )
+            except ApprovalPending as exc:
+                return _blocked(state, f"waiting_for_approval: {exc.request.request_id}")
         else:
             try:
                 result = _execute_tool(ctx.tools, call, workspace)
@@ -349,14 +492,18 @@ def _handle_reply_tools(
                     state,
                     check_runner,
                     output_models,
+                    git_workspace=git_workspace,
+                    protected_paths=protected_paths,
+                    project_id=project_id,
                 )
                 if done is not None:
-                    state.completed_by = "finish"
-                    _emit(
-                        ctx.events,
-                        "checkpoint",
-                        {"stage": "completion", "completed_by": "finish"},
-                    )
+                    if done.status == "done":
+                        state.completed_by = "finish"
+                        _emit(
+                            ctx.events,
+                            "checkpoint",
+                            {"stage": "completion", "completed_by": "finish"},
+                        )
                     return done
             else:
                 state.failed_finishes += 1
@@ -398,6 +545,10 @@ def _try_plain_text_finish(
     state: LoopState,
     check_runner: CheckRunner | None,
     output_models: dict[str, type[BaseModel]] | None,
+    *,
+    git_workspace: GitWorkspace | None = None,
+    protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS,
+    project_id: str = "",
 ) -> tuple[bool, RunResult | None]:
     """Run finish policy and done checks for a valid plain-text fallback reply.
 
@@ -430,7 +581,18 @@ def _try_plain_text_finish(
         state.messages.append({"role": "user", "content": f"finish denied: {reason}"})
         return True, None
     if decision.action == "ask":
-        approval = _request_approval(ctx.approvals, synthetic_call)
+        try:
+            approval = _request_approval(
+                ctx.approvals,
+                synthetic_call,
+                run_id=state.run_id,
+                agent=config.name,
+                reason=decision.reason,
+                project_id=project_id,
+                step=state.steps,
+            )
+        except ApprovalPending as exc:
+            return True, _blocked(state, f"waiting_for_approval: {exc.request.request_id}")
         if not approval.ok:
             state.failed_finishes += 1
             state.record_error(f"finish: {approval.output}")
@@ -447,8 +609,11 @@ def _try_plain_text_finish(
         state,
         check_runner,
         output_models,
+        git_workspace=git_workspace,
+        protected_paths=protected_paths,
+        project_id=project_id,
     )
-    if done is not None:
+    if done is not None and done.status == "done":
         state.completed_by = "text_fallback"
         _emit(
             ctx.events,
@@ -471,6 +636,9 @@ def run_agent(
     min_call_tokens: int = 16,
     no_progress_threshold: int = 2,
     run_id: str | None = None,
+    git_workspace: GitWorkspace | None = None,
+    protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS,
+    project_id: str = "",
 ) -> RunResult:
     """Execute the bounded H5.1 agent loop against an injected RunContext."""
     resolved_run_id = run_id or f"run_{uuid.uuid4().hex[:8]}"
@@ -484,6 +652,30 @@ def run_agent(
             {"role": "user", "content": _format_task_message(config, inputs)},
         ],
     )
+    if git_workspace is not None:
+        wt_resolved = git_workspace.worktree_path.resolve()
+        ws_resolved = Path(workspace).resolve()
+        if ws_resolved != wt_resolved:
+            return _failed(
+                state,
+                f"workspace_mismatch: workspace '{ws_resolved}' != worktree '{wt_resolved}'",
+            ).model_copy(update={"branch": git_workspace.branch})
+        input_ws = getattr(inputs, "workspace", None)
+        if isinstance(input_ws, str) and input_ws.strip():
+            in_ws_resolved = Path(input_ws).resolve()
+            if in_ws_resolved != wt_resolved:
+                return _failed(
+                    state,
+                    f"workspace_mismatch: inputs.workspace '{in_ws_resolved}' != worktree '{wt_resolved}'",
+                ).model_copy(update={"branch": git_workspace.branch})
+        if isinstance(ctx.approvals, ApprovalManager):
+            try:
+                ctx.approvals.validate_audit_path(wt_resolved)
+            except ValueError as exc:
+                return _failed(state, f"audit_path_inside_workspace: {exc}").model_copy(
+                    update={"branch": git_workspace.branch}
+                )
+
     schemas = _tool_schemas(ctx.tools, config.tools)
 
     while True:
@@ -491,7 +683,14 @@ def run_agent(
             state.paused_seconds += float(ctx.model.pop_paused_seconds())
         stop_reason = check_limits(state, config.limits, clock())
         if stop_reason is not None:
-            return _blocked(state, stop_reason)
+            return _finalize_result(
+                _blocked(state, stop_reason),
+                state,
+                ctx,
+                git_workspace,
+                protected_paths,
+                project_id,
+            )
 
         effective_max_tokens = remaining_max_tokens(
             state,
@@ -500,10 +699,17 @@ def run_agent(
             min_call_tokens=min_call_tokens,
         )
         if effective_max_tokens is None:
-            return _blocked(
+            return _finalize_result(
+                _blocked(
+                    state,
+                    f"token_cap budget too small for a useful call "
+                    f"({config.limits.token_cap - state.total_tokens} remaining)",
+                ),
                 state,
-                f"token_cap budget too small for a useful call "
-                f"({config.limits.token_cap - state.total_tokens} remaining)",
+                ctx,
+                git_workspace,
+                protected_paths,
+                project_id,
             )
 
         state.steps += 1
@@ -517,7 +723,14 @@ def run_agent(
         except Exception as exc:  # noqa: BLE001 - fatal model boundary
             if hasattr(ctx.model, "pop_paused_seconds"):
                 state.paused_seconds += float(ctx.model.pop_paused_seconds())
-            return _failed(state, f"Model call failed: {exc}")
+            return _finalize_result(
+                _failed(state, f"Model call failed: {exc}"),
+                state,
+                ctx,
+                git_workspace,
+                protected_paths,
+                project_id,
+            )
         if hasattr(ctx.model, "pop_paused_seconds"):
             state.paused_seconds += float(ctx.model.pop_paused_seconds())
         state.record_usage(reply.usage)
@@ -571,10 +784,20 @@ def run_agent(
                 state,
                 check_runner,
                 output_models,
+                git_workspace=git_workspace,
+                protected_paths=protected_paths,
+                project_id=project_id,
             )
             if handled:
                 if done_result is not None:
-                    return done_result
+                    return _finalize_result(
+                        done_result,
+                        state,
+                        ctx,
+                        git_workspace,
+                        protected_paths,
+                        project_id,
+                    )
                 continue
             state.nudges += 1
             state.consecutive_nudges += 1
@@ -593,6 +816,16 @@ def run_agent(
             check_runner,
             output_models,
             no_progress_threshold,
+            git_workspace=git_workspace,
+            protected_paths=protected_paths,
+            project_id=project_id,
         )
         if done_result is not None:
-            return done_result
+            return _finalize_result(
+                done_result,
+                state,
+                ctx,
+                git_workspace,
+                protected_paths,
+                project_id,
+            )
