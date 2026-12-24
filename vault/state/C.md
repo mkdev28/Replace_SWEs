@@ -1,4 +1,4 @@
 # State: developer C
-- Current module: M13 (built, offline tests passing; awaiting local GROQ_API_KEY real-model run and review)
-- Next action: Run `python -m backend.harness.loop.first_runs --task all --model both` locally with `GROQ_API_KEY` set, then `/h-verify M13` and `/h-close M13`
-- Blocked on: nothing (real-model run requires local `GROQ_API_KEY`)
+- Current module: M14 (in review; PR ready to push on `mod/M14-policy-engine`)
+- Next action: Push `mod/M14-policy-engine`, get teammate review, run `python scripts/vault.py accept M14`, then `/h-plan M19`
+- Blocked on: nothing
