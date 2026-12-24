@@ -1022,6 +1022,123 @@ def test_batch_execution_fault_tolerance_and_daily_quota_stop(tmp_path: Path) ->
     assert quota_cmp.tasks_not_run == list(FIRST_THREE_TASKS[1:])
 
 
+def test_three_independent_results_combinations(tmp_path: Path) -> None:
+    from backend.harness.loop.first_runs import _compute_code_correct
+
+    # 1. Valid finish + passing visible and hidden checks
+    finish_ok = run_eval_task(
+        "fix-pagination-001",
+        use_fake=True,
+        log_dir=tmp_path / "finish_ok",
+    )
+    assert finish_ok.code_correct is True
+    assert finish_ok.completed_by == "finish"
+    assert finish_ok.run_status == "done"
+    assert finish_ok.passed is True
+
+    # 2. Valid text_fallback + passing visible and hidden checks
+    fallback_adapter = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="edit",
+                        args={
+                            "path": "src/pagination.py",
+                            "old_text": "start + page_size - 1",
+                            "new_text": "start + page_size",
+                        },
+                    )
+                ],
+                usage=Usage(input_tokens=30, output_tokens=10),
+                stop_reason="tool_calls",
+            ),
+            ModelReply(
+                text="Fixed pagination end index.",
+                tool_calls=[],
+                usage=Usage(input_tokens=30, output_tokens=10),
+                stop_reason="stop",
+            ),
+        ]
+    )
+    fallback_ok = run_eval_task(
+        "fix-pagination-001",
+        adapter=fallback_adapter,
+        log_dir=tmp_path / "fallback_ok",
+    )
+    assert fallback_ok.code_correct is True
+    assert fallback_ok.completed_by == "text_fallback"
+    assert fallback_ok.run_status == "done"
+    assert fallback_ok.passed is True
+
+    # 3. Valid finish + visible pass + hidden fail -> code_correct=False, run_status=done
+    hardcode_adapter = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c1",
+                        name="edit",
+                        args={
+                            "path": "src/pagination.py",
+                            "old_text": "    end = start + page_size - 1\n    return items[start:end]",
+                            "new_text": "    if page == 1 and page_size == 3:\n        return ['a', 'b', 'c']\n    return []",
+                        },
+                    )
+                ],
+                usage=Usage(input_tokens=30, output_tokens=15),
+                stop_reason="tool_calls",
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="c2", name="finish", args={"summary": "Done"})],
+                usage=Usage(input_tokens=20, output_tokens=10),
+                stop_reason="tool_calls",
+            ),
+        ]
+    )
+    hidden_fail = run_eval_task(
+        "fix-pagination-001",
+        adapter=hardcode_adapter,
+        log_dir=tmp_path / "hidden_fail",
+    )
+    assert hidden_fail.code_correct is False
+    assert hidden_fail.completed_by == "finish"
+    assert hidden_fail.run_status == "done"
+    assert hidden_fail.passed is False
+
+    # 4. Model crash before editing -> code_correct=False, completed_by=none, run_status=failed
+    crash_res = run_eval_task(
+        "fix-pagination-001",
+        adapter=FakeModelAdapter([RuntimeError("provider exploded")]),
+        log_dir=tmp_path / "crash",
+    )
+    assert crash_res.code_correct is False
+    assert crash_res.completed_by == "none"
+    assert crash_res.run_status == "failed"
+    assert crash_res.passed is False
+
+    # 5. Missing hidden dir / check infra failure -> code_correct="unknown"
+    assert _compute_code_correct(visible_executed=True, visible_passed=True, hidden_result=None) == "unknown"
+    assert _compute_code_correct(visible_executed=False, visible_passed=False, hidden_result=None) == "unknown"
+    assert _compute_code_correct(visible_executed=True, visible_passed=False, hidden_result=None) is False
+    assert _compute_code_correct(visible_executed=False, visible_passed=False, hidden_result=False) is False
+
+    # 6. Batch crash before sandbox starts -> code_correct="unknown", run_status="failed"
+    def _crash_factory(_tid: str):
+        raise RuntimeError("infra down")
+
+    batch = run_first_three(
+        task_ids=("fix-pagination-001",),
+        adapter_factory=_crash_factory,
+        log_dir=tmp_path / "infra_crash",
+    )
+    assert batch.results[0].code_correct == "unknown"
+    assert batch.results[0].completed_by == "none"
+    assert batch.results[0].run_status == "failed"
+    assert batch.results[0].passed is False
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_REAL_MODEL") != "1" or not os.environ.get("GROQ_API_KEY"),
     reason="Opt-in real-model test: set RUN_REAL_MODEL=1 and GROQ_API_KEY to run.",

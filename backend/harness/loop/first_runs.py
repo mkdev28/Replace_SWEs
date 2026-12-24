@@ -85,6 +85,8 @@ class FirstRunResult(BaseModel):
     model_id: str
     run_id: str
     status: str
+    run_status: Literal["done", "blocked", "failed"] = "failed"
+    code_correct: bool | Literal["unknown"] = "unknown"
     visible_passed: bool
     hidden_passed: bool
     passed: bool
@@ -362,6 +364,41 @@ def _build_eval_registry(sandbox: LocalSandbox) -> ToolRegistry:
     return registry
 
 
+def _evaluate_hidden_checks(
+    *,
+    task: EvalTaskSpec,
+    modified_workspace: Path,
+    evals_root: Path,
+) -> bool | None:
+    """Copy final workspace into a fresh sandbox, run hidden tests.
+
+    Returns:
+      True  - hidden checks executed and all passed.
+      False - hidden checks executed and at least one failed.
+      None  - hidden checks could not execute (infrastructure/missing hidden dir).
+    """
+    hidden_src = (evals_root / "hidden" / task.id).resolve()
+    if not hidden_src.is_dir():
+        return None
+
+    verify_sandbox = _VenvLocalSandbox()
+    try:
+        verify_sandbox.start(str(modified_workspace))
+        if verify_sandbox.work_dir is None:
+            return None
+        shutil.copytree(hidden_src, verify_sandbox.work_dir / "tests_hidden")
+        hidden_specs = _to_check_specs(task.hidden_checks or ["pytest -q tests_hidden"])
+        results = run_checks(hidden_specs, verify_sandbox)
+        if not results:
+            return None
+        return all(r.passed for r in results)
+    except Exception:
+        logger.exception("Hidden check execution failed for task %s", task.id)
+        return None
+    finally:
+        verify_sandbox.stop()
+
+
 def _verify_hidden_tests(
     *,
     task: EvalTaskSpec,
@@ -369,21 +406,24 @@ def _verify_hidden_tests(
     evals_root: Path,
 ) -> bool:
     """Copy final modified workspace into a fresh sandbox, mount hidden tests, and run them."""
-    hidden_src = (evals_root / "hidden" / task.id).resolve()
-    if not hidden_src.is_dir():
-        return False
+    return _evaluate_hidden_checks(
+        task=task,
+        modified_workspace=modified_workspace,
+        evals_root=evals_root,
+    ) is True
 
-    verify_sandbox = _VenvLocalSandbox()
-    try:
-        verify_sandbox.start(str(modified_workspace))
-        if verify_sandbox.work_dir is None:
-            return False
-        shutil.copytree(hidden_src, verify_sandbox.work_dir / "tests_hidden")
-        hidden_specs = _to_check_specs(task.hidden_checks or ["pytest -q tests_hidden"])
-        results = run_checks(hidden_specs, verify_sandbox)
-        return bool(results) and all(r.passed for r in results)
-    finally:
-        verify_sandbox.stop()
+
+def _compute_code_correct(
+    *,
+    visible_executed: bool,
+    visible_passed: bool,
+    hidden_result: bool | None,
+) -> bool | Literal["unknown"]:
+    if visible_executed and hidden_result is not None:
+        return bool(visible_passed and hidden_result)
+    if (visible_executed and not visible_passed) or hidden_result is False:
+        return False
+    return "unknown"
 
 
 def _build_fake_task_adapter(task_id: str) -> FakeModelAdapter:
@@ -520,7 +560,8 @@ def run_eval_task(
 
     agent_sandbox = _VenvLocalSandbox()
     visible_passed = False
-    hidden_passed = False
+    visible_executed = False
+    hidden_result: bool | None = None
     run_result: RunResult
 
     try:
@@ -551,26 +592,38 @@ def run_eval_task(
         )
 
         if run_result.status == "done":
+            visible_executed = True
             visible_passed = True
-            hidden_passed = _verify_hidden_tests(
-                task=task,
-                modified_workspace=agent_sandbox.work_dir,
-                evals_root=evals_root,
-            )
         else:
-            vis_results = run_checks(check_specs, agent_sandbox)
-            visible_passed = bool(vis_results) and all(r.passed for r in vis_results)
-            hidden_passed = _verify_hidden_tests(
-                task=task,
-                modified_workspace=agent_sandbox.work_dir,
-                evals_root=evals_root,
-            )
+            try:
+                vis_results = run_checks(check_specs, agent_sandbox)
+                if vis_results:
+                    visible_executed = True
+                    visible_passed = all(r.passed for r in vis_results)
+            except Exception:
+                logger.exception("Visible check execution failed for task %s", task.id)
+                visible_executed = False
+                visible_passed = False
+
+        hidden_result = _evaluate_hidden_checks(
+            task=task,
+            modified_workspace=agent_sandbox.work_dir,
+            evals_root=evals_root,
+        )
     finally:
         agent_sandbox.stop()
 
+    hidden_passed = hidden_result is True
+    code_correct = _compute_code_correct(
+        visible_executed=visible_executed,
+        visible_passed=visible_passed,
+        hidden_result=hidden_result,
+    )
+    run_status: Literal["done", "blocked", "failed"] = run_result.status
+
     recorded_events = read_events(log_path)
     completed_by: Literal["finish", "text_fallback", "none"] = "none"
-    if run_result.status == "done":
+    if run_status == "done":
         for event in reversed(recorded_events):
             if event.kind == EventKind.CHECKPOINT and event.data.get("stage") == "completion":
                 val = str(event.data.get("completed_by") or "none")
@@ -578,16 +631,15 @@ def run_eval_task(
                     completed_by = val  # type: ignore[assignment]
                 break
 
-    end_kind = (
-        EventKind.DONE
-        if (run_result.status == "done" and completed_by != "none" and hidden_passed)
-        else EventKind.ERROR
-    )
+    passed = run_status == "done" and completed_by != "none" and code_correct is True
+    end_kind = EventKind.DONE if passed else EventKind.ERROR
     logger.emit(
         end_kind,
         {
             "task_id": task.id,
-            "status": run_result.status,
+            "status": run_status,
+            "run_status": run_status,
+            "code_correct": code_correct,
             "completed_by": completed_by,
             "visible_passed": visible_passed,
             "hidden_passed": hidden_passed,
@@ -599,7 +651,6 @@ def run_eval_task(
         },
     )
 
-    passed = run_result.status == "done" and completed_by != "none" and visible_passed and hidden_passed
     last_model_message = ""
     for event in reversed(recorded_events):
         if (
@@ -615,7 +666,9 @@ def run_eval_task(
         model_alias=model_alias,
         model_id=model_id,
         run_id=resolved_run_id,
-        status=run_result.status,
+        status=run_status,
+        run_status=run_status,
+        code_correct=code_correct,
         visible_passed=visible_passed,
         hidden_passed=hidden_passed,
         passed=passed,
@@ -662,6 +715,8 @@ def _failed_task_result(
         {
             "task_id": task_id,
             "status": "failed",
+            "run_status": "failed",
+            "code_correct": "unknown",
             "completed_by": "none",
             "visible_passed": False,
             "hidden_passed": False,
@@ -674,6 +729,8 @@ def _failed_task_result(
         model_id=model_id,
         run_id=run_id,
         status="failed",
+        run_status="failed",
+        code_correct="unknown",
         visible_passed=False,
         hidden_passed=False,
         passed=False,
@@ -822,8 +879,9 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None) -> int:
             cost_str = format_cost(res.cost_usd, res.cost_inr)
             print(
                 f"[{alias} ({res.model_id})] {res.task_id}: "
-                f"passed={res.passed} (visible={res.visible_passed}, hidden={res.hidden_passed}) "
-                f"completed_by={res.completed_by} status={res.status} "
+                f"passed={res.passed} code_correct={res.code_correct} "
+                f"(visible={res.visible_passed}, hidden={res.hidden_passed}) "
+                f"completed_by={res.completed_by} run_status={res.run_status} "
                 f"tokens={res.total_tokens} cost={cost_str} "
                 f"time={res.duration_s:.2f}s log={res.log_path}",
                 file=out,
