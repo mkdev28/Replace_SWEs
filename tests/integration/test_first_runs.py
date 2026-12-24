@@ -920,6 +920,108 @@ def test_rate_limit_transport_http_date_invalid_header_and_daily_quota(
     assert daily_sleeps == []
 
 
+def test_batch_execution_fault_tolerance_and_daily_quota_stop(tmp_path: Path) -> None:
+    from backend.harness.adapters.openai_compat import DailyQuotaExceededError
+    from backend.harness.loop.first_runs import _build_fake_task_adapter
+
+    # 1. All tasks succeed + configurable inter-task delay invoked between tasks
+    delays: list[float] = []
+    ok_cmp = run_first_three(
+        use_fake=True,
+        log_dir=tmp_path / "ok",
+        inter_task_delay_s=1.5,
+        sleep_fn=delays.append,
+    )
+    assert ok_cmp.solved_count == 3
+    assert ok_cmp.tasks_not_run == []
+    assert ok_cmp.stopped_reason == ""
+    assert delays == [1.5, 1.5]
+
+    # 2. First task fails -> subsequent tasks still execute with fresh conversation
+    seen_initial_msgs: dict[str, list[dict]] = {}
+
+    def _first_fails(task_id: str):
+        if task_id == FIRST_THREE_TASKS[0]:
+            return FakeModelAdapter([RuntimeError("boom first task")])
+        inner = _build_fake_task_adapter(task_id)
+
+        class _Capture(FakeModelAdapter):
+            def call(self, messages, tools, *, model, max_tokens, temperature=0.0):
+                seen_initial_msgs.setdefault(task_id, [dict(m) for m in messages])
+                return super().call(
+                    messages,
+                    tools,
+                    model=model,
+                    max_tokens=max_tokens,
+                    temperature=temperature,
+                )
+
+        return _Capture(list(inner._responses))
+
+    first_fail_cmp = run_first_three(
+        adapter_factory=_first_fails,
+        log_dir=tmp_path / "first_fail",
+    )
+    assert first_fail_cmp.solved_count == 2
+    assert first_fail_cmp.total_count == 3
+    assert first_fail_cmp.results[0].status == "failed"
+    assert "boom first task" in first_fail_cmp.results[0].reason
+    assert first_fail_cmp.tasks_not_run == []
+    for tid in FIRST_THREE_TASKS[1:]:
+        joined = json.dumps(seen_initial_msgs[tid])
+        assert "boom first task" not in joined
+
+    # 3. Middle task crashes inside adapter factory -> last task still executes
+    def _middle_crashes(task_id: str):
+        if task_id == FIRST_THREE_TASKS[1]:
+            raise RuntimeError("middle task crashed")
+        return _build_fake_task_adapter(task_id)
+
+    mid_cmp = run_first_three(
+        adapter_factory=_middle_crashes,
+        log_dir=tmp_path / "mid_crash",
+    )
+    assert mid_cmp.solved_count == 2
+    assert mid_cmp.results[0].passed is True
+    assert mid_cmp.results[1].status == "failed"
+    assert "middle task crashed" in mid_cmp.results[1].reason
+    assert mid_cmp.results[2].passed is True
+    assert mid_cmp.tasks_not_run == []
+
+    # 4. Multiple consecutive failures -> all tasks attempted and recorded
+    consec_cmp = run_first_three(
+        adapter_factory=lambda tid: FakeModelAdapter([RuntimeError(f"fail {tid}")]),
+        log_dir=tmp_path / "consec_fail",
+    )
+    assert consec_cmp.solved_count == 0
+    assert len(consec_cmp.results) == 3
+    assert all(r.status == "failed" for r in consec_cmp.results)
+    assert consec_cmp.tasks_not_run == []
+
+    # 5. Daily quota exhaustion -> stops immediately and reports tasks not run
+    def _daily_quota_on_first(task_id: str):
+        if task_id == FIRST_THREE_TASKS[0]:
+            return FakeModelAdapter(
+                [
+                    DailyQuotaExceededError(
+                        "Daily quota exhausted (HTTP 429): tokens per day (TPD)",
+                        attempts=1,
+                        detail="tokens per day (TPD)",
+                    )
+                ]
+            )
+        raise AssertionError(f"Task {task_id} must not run after daily quota exhaustion")
+
+    quota_cmp = run_first_three(
+        adapter_factory=_daily_quota_on_first,
+        log_dir=tmp_path / "quota",
+    )
+    assert len(quota_cmp.results) == 1
+    assert quota_cmp.results[0].status == "failed"
+    assert "tokens per day" in quota_cmp.stopped_reason
+    assert quota_cmp.tasks_not_run == list(FIRST_THREE_TASKS[1:])
+
+
 @pytest.mark.skipif(
     os.environ.get("RUN_REAL_MODEL") != "1" or not os.environ.get("GROQ_API_KEY"),
     reason="Opt-in real-model test: set RUN_REAL_MODEL=1 and GROQ_API_KEY to run.",

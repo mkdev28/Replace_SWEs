@@ -113,6 +113,8 @@ class ModelComparison(BaseModel):
     total_cost_usd: float
     total_cost_inr: float
     total_duration_s: float
+    tasks_not_run: list[str] = Field(default_factory=list)
+    stopped_reason: str = ""
 
 
 _SHELL_META = ("|", ";", "&&", "||", "<<", ">>", ">", "<", "`", "$(", "\n")
@@ -630,34 +632,123 @@ def run_eval_task(
     )
 
 
+def _is_daily_quota_failure(exc: BaseException | None, reason: str) -> bool:
+    if isinstance(exc, DailyQuotaExceededError):
+        return True
+    if not reason:
+        return False
+    return is_daily_quota_error(reason)
+
+
+def _failed_task_result(
+    *,
+    task_id: str,
+    model_alias: str,
+    model_id: str,
+    reason: str,
+    log_dir: Path,
+    duration_s: float = 0.0,
+) -> FirstRunResult:
+    run_id = f"run_{task_id}_{uuid.uuid4().hex[:8]}"
+    log_path = log_dir / f"{run_id}.jsonl"
+    logger = JsonlEventLogger(log_path, run_id=run_id, project_id="first-runs")
+    logger.emit(
+        EventKind.SESSION_STARTED,
+        {"task_id": task_id, "model_alias": model_alias, "model_id": model_id},
+        step=0,
+    )
+    logger.emit(
+        EventKind.ERROR,
+        {
+            "task_id": task_id,
+            "status": "failed",
+            "completed_by": "none",
+            "visible_passed": False,
+            "hidden_passed": False,
+            "reason": reason,
+        },
+    )
+    return FirstRunResult(
+        task_id=task_id,
+        model_alias=model_alias,
+        model_id=model_id,
+        run_id=run_id,
+        status="failed",
+        visible_passed=False,
+        hidden_passed=False,
+        passed=False,
+        completed_by="none",
+        total_tokens=0,
+        input_tokens=0,
+        output_tokens=0,
+        cost_usd=0.0,
+        cost_inr=0.0,
+        duration_s=duration_s,
+        log_path=str(log_path),
+        reason=reason,
+    )
+
+
 def run_first_three(
     *,
     model_alias: str = "cheap-coder",
+    task_ids: Sequence[str] = FIRST_THREE_TASKS,
     adapter_factory: Callable[[str], ModelAdapter] | None = None,
     use_fake: bool = False,
     log_dir: Path = Path(".harness_logs"),
     base_url: str = DEFAULT_GROQ_BASE_URL,
     api_key_env: str = DEFAULT_API_KEY_ENV,
     max_429_retries: int = 3,
+    inter_task_delay_s: float = 0.0,
+    sleep_fn: Callable[[float], None] = time.sleep,
 ) -> ModelComparison:
-    """Run tasks 1 to 3 sequentially on one model and aggregate metrics."""
+    """Run eval tasks sequentially on one model with fault tolerance and quota stop."""
     results: list[FirstRunResult] = []
-    for task_id in FIRST_THREE_TASKS:
-        injected = adapter_factory(task_id) if adapter_factory is not None else None
-        res = run_eval_task(
-            task_id,
-            model_alias=model_alias,
-            adapter=injected,
-            use_fake=use_fake,
-            log_dir=log_dir,
-            base_url=base_url,
-            api_key_env=api_key_env,
-            max_429_retries=max_429_retries,
-        )
+    tasks_not_run: list[str] = []
+    stopped_reason = ""
+    delay = max(0.0, inter_task_delay_s)
+
+    for idx, task_id in enumerate(task_ids):
+        if idx > 0 and delay > 0:
+            sleep_fn(delay)
+        started = time.monotonic()
+        try:
+            injected = adapter_factory(task_id) if adapter_factory is not None else None
+            res = run_eval_task(
+                task_id,
+                model_alias=model_alias,
+                adapter=injected,
+                use_fake=use_fake,
+                log_dir=log_dir,
+                base_url=base_url,
+                api_key_env=api_key_env,
+                max_429_retries=max_429_retries,
+            )
+        except Exception as exc:  # noqa: BLE001 - isolate task crash from batch
+            reason = f"{type(exc).__name__}: {exc}"
+            res = _failed_task_result(
+                task_id=task_id,
+                model_alias=model_alias,
+                model_id=model_alias,
+                reason=reason,
+                log_dir=log_dir,
+                duration_s=time.monotonic() - started,
+            )
+            results.append(res)
+            if _is_daily_quota_failure(exc, str(exc)):
+                stopped_reason = reason
+                tasks_not_run = list(task_ids[idx + 1 :])
+                break
+            continue
+
         results.append(res)
+        if _is_daily_quota_failure(None, res.reason):
+            stopped_reason = res.reason
+            tasks_not_run = list(task_ids[idx + 1 :])
+            break
 
     solved = sum(1 for r in results if r.passed)
-    total = len(results)
+    total = len(task_ids)
     model_id = results[0].model_id if results else model_alias
     return ModelComparison(
         model_alias=model_alias,
@@ -670,6 +761,8 @@ def run_first_three(
         total_cost_usd=sum(r.cost_usd for r in results),
         total_cost_inr=sum(r.cost_inr for r in results),
         total_duration_s=sum(r.duration_s for r in results),
+        tasks_not_run=tasks_not_run,
+        stopped_reason=stopped_reason,
     )
 
 
@@ -697,6 +790,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-url", default=DEFAULT_GROQ_BASE_URL, help="OpenAI-compatible URL.")
     parser.add_argument("--api-key-env", default=DEFAULT_API_KEY_ENV, help="API key env var.")
     parser.add_argument("--max-429-retries", type=int, default=3, help="Max 429 retries.")
+    parser.add_argument(
+        "--task-delay-s",
+        type=float,
+        default=0.0,
+        help="Pause in seconds between consecutive tasks.",
+    )
     return parser
 
 
@@ -709,22 +808,22 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None) -> int:
 
     all_passed = True
     for alias in aliases:
-        results: list[FirstRunResult] = []
-        for task_id in task_ids:
-            res = run_eval_task(
-                task_id,
-                model_alias=alias,
-                use_fake=args.fake,
-                log_dir=log_dir,
-                base_url=args.base_url,
-                api_key_env=args.api_key_env,
-                max_429_retries=args.max_429_retries,
-            )
-            results.append(res)
+        comparison = run_first_three(
+            model_alias=alias,
+            task_ids=task_ids,
+            use_fake=args.fake,
+            log_dir=log_dir,
+            base_url=args.base_url,
+            api_key_env=args.api_key_env,
+            max_429_retries=args.max_429_retries,
+            inter_task_delay_s=args.task_delay_s,
+        )
+        for res in comparison.results:
             cost_str = format_cost(res.cost_usd, res.cost_inr)
             print(
                 f"[{alias} ({res.model_id})] {res.task_id}: "
                 f"passed={res.passed} (visible={res.visible_passed}, hidden={res.hidden_passed}) "
+                f"completed_by={res.completed_by} status={res.status} "
                 f"tokens={res.total_tokens} cost={cost_str} "
                 f"time={res.duration_s:.2f}s log={res.log_path}",
                 file=out,
@@ -736,15 +835,22 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None) -> int:
                 if res.last_model_message:
                     print(f"  model_message: {res.last_model_message}", file=out)
 
-        solved = sum(1 for r in results if r.passed)
-        total_cost = format_cost(
-            sum(r.cost_usd for r in results),
-            sum(r.cost_inr for r in results),
-        )
+        if comparison.tasks_not_run:
+            all_passed = False
+            print(
+                f"  stopped_early: {comparison.stopped_reason}",
+                file=out,
+            )
+            print(
+                f"  tasks_not_run: {', '.join(comparison.tasks_not_run)}",
+                file=out,
+            )
+
+        total_cost = format_cost(comparison.total_cost_usd, comparison.total_cost_inr)
         print(
-            f"Summary [{alias}]: solved={solved}/{len(results)} "
-            f"tokens={sum(r.total_tokens for r in results)} "
-            f"cost={total_cost} time={sum(r.duration_s for r in results):.2f}s",
+            f"Summary [{alias}]: solved={comparison.solved_count}/{comparison.total_count} "
+            f"tokens={comparison.total_tokens} "
+            f"cost={total_cost} time={comparison.total_duration_s:.2f}s",
             file=out,
         )
 
