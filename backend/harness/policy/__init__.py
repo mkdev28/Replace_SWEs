@@ -8,8 +8,10 @@ from backend.harness.policy.engine import (
     ToolRules,
     load_policy,
 )
+from backend.harness.policy.scrub import REDACTED, scrub_secrets
 
 __all__ = [
+    "REDACTED",
     "FinishToolRules",
     "PathToolRules",
     "PolicyConfig",
@@ -18,4 +20,5 @@ __all__ = [
     "RunToolRules",
     "ToolRules",
     "load_policy",
+    "scrub_secrets",
 ]
