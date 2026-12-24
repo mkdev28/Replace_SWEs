@@ -55,7 +55,21 @@ def _is_developer_agent(messages: list[dict[str, Any]]) -> bool:
     return False
 
 
-def _parse_tool_use_failed(status: int, body: str) -> _ToolUseFailedError | None:
+def _extract_tool_names(tools: list[dict[str, Any]] | None) -> list[str]:
+    names: list[str] = []
+    for entry in tools or []:
+        fn = entry.get("function") if isinstance(entry, dict) else None
+        name = fn.get("name") if isinstance(fn, dict) else None
+        if isinstance(name, str) and name:
+            names.append(name)
+    return names
+
+
+def _parse_tool_use_failed(
+    status: int,
+    body: str,
+    tools: list[dict[str, Any]] | None = None,
+) -> _ToolUseFailedError | None:
     if status != 400:
         return None
     try:
@@ -90,14 +104,20 @@ def _parse_tool_use_failed(status: int, body: str) -> _ToolUseFailedError | None
         str(raw_failed_gen)[:400] if raw_failed_gen is not None else ""
     )
     err_msg = str(error_dict.get("message") or "")
+    if "did not match schema" in err_msg and not has_failed_generation:
+        return None
     match = _UNKNOWN_TOOL_RE.search(err_msg)
     if match:
         bad_tool = match.group("tool")
         if bad_tool == "json":
             repair_message = "There is no tool named json. Call finish."
         else:
+            available = _extract_tool_names(tools)
+            available_note = (
+                f" Available tools: {', '.join(available)}." if available else ""
+            )
             repair_message = (
-                f"There is no tool named {bad_tool}. "
+                f"There is no tool named {bad_tool}.{available_note} "
                 "Call a tool (call finish if the work is done)."
             )
     elif code == "output_parse_failed" or has_failed_generation:
@@ -271,7 +291,7 @@ class OpenAICompatibleAdapter:
                 )
 
             if status >= 400:
-                tool_use_failed = _parse_tool_use_failed(status, body)
+                tool_use_failed = _parse_tool_use_failed(status, body, tools)
                 if tool_use_failed is not None:
                     logger.warning(
                         "Rejected model output: code=%s failed_generation=%s",
