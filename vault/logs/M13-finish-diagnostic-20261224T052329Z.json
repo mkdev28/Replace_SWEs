@@ -1,0 +1,3967 @@
+{
+  "captured_at": "2026-12-24T05:23:29.819791+00:00",
+  "task_id": "fix-cache-003",
+  "model_alias": "strong-planner",
+  "model_id": "openai/gpt-oss-120b",
+  "run_status": "done",
+  "run_reason": "",
+  "records": [
+    {
+      "request": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "payload": {
+          "model": "openai/gpt-oss-120b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+            },
+            {
+              "role": "user",
+              "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+            }
+          ],
+          "max_tokens": 2048,
+          "temperature": 0.0,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read",
+                "description": "Read a file (with optional start_line/end_line) or list a directory.",
+                "parameters": {
+                  "description": "Input arguments for the read tool.",
+                  "properties": {
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory path.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Start Line"
+                    },
+                    "end_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "End Line"
+                    }
+                  },
+                  "title": "ReadInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "write",
+                "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+                "parameters": {
+                  "description": "Input arguments for the write tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path for the new file.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "content": {
+                      "description": "Full text content to write.",
+                      "title": "Content",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "title": "WriteInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+                "parameters": {
+                  "description": "Input arguments for the exact-text edit tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path to the file to edit.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "old_text": {
+                      "description": "Exact text to replace (must match once).",
+                      "minLength": 1,
+                      "title": "Old Text",
+                      "type": "string"
+                    },
+                    "new_text": {
+                      "description": "Replacement text.",
+                      "title": "New Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                  ],
+                  "title": "EditInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "search",
+                "description": "Search workspace files for a regex pattern; returns file:line hits.",
+                "parameters": {
+                  "description": "Input arguments for the search tool.",
+                  "properties": {
+                    "pattern": {
+                      "description": "Regex pattern to search for.",
+                      "minLength": 1,
+                      "title": "Pattern",
+                      "type": "string"
+                    },
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory to search.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "max_hits": {
+                      "default": 50,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "title": "Max Hits",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "title": "SearchInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "run",
+                "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+                "parameters": {
+                  "description": "Input arguments for the run tool.",
+                  "properties": {
+                    "cmd": {
+                      "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Cmd",
+                      "type": "array"
+                    },
+                    "timeout_s": {
+                      "default": 30,
+                      "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                      "maximum": 300,
+                      "minimum": 1,
+                      "title": "Timeout S",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cmd"
+                  ],
+                  "title": "RunInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+                "parameters": {
+                  "description": "Structured output accepted by FinishTool in CLI runs.",
+                  "properties": {
+                    "summary": {
+                      "description": "Concise summary of the changes made and the verification result observed.",
+                      "minLength": 1,
+                      "title": "Summary",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "title": "CliFinishOutput",
+                  "type": "object"
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        }
+      },
+      "response": {
+        "http_status": 200,
+        "body": "{\"id\":\"chatcmpl-23d74755-08fc-463a-b757-f5148f0b60ad\",\"object\":\"chat.completion\",\"created\":1798089785,\"model\":\"openai/gpt-oss-120b\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"reasoning\":\"We need to run tests to see failure.\",\"tool_calls\":[{\"id\":\"fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce\",\"type\":\"function\",\"function\":{\"name\":\"run\",\"arguments\":\"{\\\"cmd\\\":[\\\"pytest\\\",\\\"-q\\\"],\\\"timeout_s\\\":100}\"}}]},\"logprobs\":null,\"finish_reason\":\"tool_calls\"}],\"usage\":{\"queue_time\":0.31877225,\"prompt_tokens\":2059,\"prompt_time\":0.000908902,\"completion_tokens\":47,\"completion_time\":0.072924837,\"total_tokens\":2106,\"total_time\":0.073833739,\"prompt_tokens_details\":{\"cached_tokens\":1024},\"completion_tokens_details\":{\"reasoning_tokens\":10}},\"usage_breakdown\":null,\"system_fingerprint\":\"fp_ad87e22184\",\"x_groq\":{\"id\":\"req_01mak81fmtewgt8sc7xr6rx548\",\"seed\":571666960},\"service_tier\":\"on_demand\"}\n",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "reasoning": "We need to run tests to see failure.",
+              "tool_calls": [
+                {
+                  "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\":[\"pytest\",\"-q\"],\"timeout_s\":100}"
+                  }
+                }
+              ]
+            },
+            "logprobs": null,
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "payload": {
+          "model": "openai/gpt-oss-120b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+            },
+            {
+              "role": "user",
+              "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "name": "run",
+              "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+            }
+          ],
+          "max_tokens": 2048,
+          "temperature": 0.0,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read",
+                "description": "Read a file (with optional start_line/end_line) or list a directory.",
+                "parameters": {
+                  "description": "Input arguments for the read tool.",
+                  "properties": {
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory path.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Start Line"
+                    },
+                    "end_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "End Line"
+                    }
+                  },
+                  "title": "ReadInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "write",
+                "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+                "parameters": {
+                  "description": "Input arguments for the write tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path for the new file.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "content": {
+                      "description": "Full text content to write.",
+                      "title": "Content",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "title": "WriteInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+                "parameters": {
+                  "description": "Input arguments for the exact-text edit tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path to the file to edit.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "old_text": {
+                      "description": "Exact text to replace (must match once).",
+                      "minLength": 1,
+                      "title": "Old Text",
+                      "type": "string"
+                    },
+                    "new_text": {
+                      "description": "Replacement text.",
+                      "title": "New Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                  ],
+                  "title": "EditInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "search",
+                "description": "Search workspace files for a regex pattern; returns file:line hits.",
+                "parameters": {
+                  "description": "Input arguments for the search tool.",
+                  "properties": {
+                    "pattern": {
+                      "description": "Regex pattern to search for.",
+                      "minLength": 1,
+                      "title": "Pattern",
+                      "type": "string"
+                    },
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory to search.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "max_hits": {
+                      "default": 50,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "title": "Max Hits",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "title": "SearchInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "run",
+                "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+                "parameters": {
+                  "description": "Input arguments for the run tool.",
+                  "properties": {
+                    "cmd": {
+                      "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Cmd",
+                      "type": "array"
+                    },
+                    "timeout_s": {
+                      "default": 30,
+                      "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                      "maximum": 300,
+                      "minimum": 1,
+                      "title": "Timeout S",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cmd"
+                  ],
+                  "title": "RunInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+                "parameters": {
+                  "description": "Structured output accepted by FinishTool in CLI runs.",
+                  "properties": {
+                    "summary": {
+                      "description": "Concise summary of the changes made and the verification result observed.",
+                      "minLength": 1,
+                      "title": "Summary",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "title": "CliFinishOutput",
+                  "type": "object"
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        }
+      },
+      "response": {
+        "http_status": 400,
+        "body": "{\"error\":{\"message\":\"Tool call validation failed: tool call validation failed: attempted to call tool 'repo_browser.print_tree' which was not in request.tools\",\"type\":\"invalid_request_error\",\"code\":\"tool_use_failed\",\"failed_generation\":\"{\\\"name\\\": \\\"repo_browser.print_tree\\\", \\\"arguments\\\": {\\\"path\\\": \\\"\\\", \\\"depth\\\": 2}\\n}\"}}\n",
+        "error_code": "tool_use_failed",
+        "error_message": "Tool call validation failed: tool call validation failed: attempted to call tool 'repo_browser.print_tree' which was not in request.tools",
+        "failed_generation": "{\"name\": \"repo_browser.print_tree\", \"arguments\": {\"path\": \"\", \"depth\": 2}\n}"
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "payload": {
+          "model": "openai/gpt-oss-120b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+            },
+            {
+              "role": "user",
+              "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "name": "run",
+              "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+            },
+            {
+              "role": "user",
+              "content": "There is no tool named repo_browser.print_tree. Call a tool (call finish if the work is done)."
+            }
+          ],
+          "max_tokens": 2048,
+          "temperature": 0.0,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read",
+                "description": "Read a file (with optional start_line/end_line) or list a directory.",
+                "parameters": {
+                  "description": "Input arguments for the read tool.",
+                  "properties": {
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory path.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Start Line"
+                    },
+                    "end_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "End Line"
+                    }
+                  },
+                  "title": "ReadInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "write",
+                "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+                "parameters": {
+                  "description": "Input arguments for the write tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path for the new file.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "content": {
+                      "description": "Full text content to write.",
+                      "title": "Content",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "title": "WriteInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+                "parameters": {
+                  "description": "Input arguments for the exact-text edit tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path to the file to edit.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "old_text": {
+                      "description": "Exact text to replace (must match once).",
+                      "minLength": 1,
+                      "title": "Old Text",
+                      "type": "string"
+                    },
+                    "new_text": {
+                      "description": "Replacement text.",
+                      "title": "New Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                  ],
+                  "title": "EditInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "search",
+                "description": "Search workspace files for a regex pattern; returns file:line hits.",
+                "parameters": {
+                  "description": "Input arguments for the search tool.",
+                  "properties": {
+                    "pattern": {
+                      "description": "Regex pattern to search for.",
+                      "minLength": 1,
+                      "title": "Pattern",
+                      "type": "string"
+                    },
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory to search.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "max_hits": {
+                      "default": 50,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "title": "Max Hits",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "title": "SearchInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "run",
+                "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+                "parameters": {
+                  "description": "Input arguments for the run tool.",
+                  "properties": {
+                    "cmd": {
+                      "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Cmd",
+                      "type": "array"
+                    },
+                    "timeout_s": {
+                      "default": 30,
+                      "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                      "maximum": 300,
+                      "minimum": 1,
+                      "title": "Timeout S",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cmd"
+                  ],
+                  "title": "RunInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+                "parameters": {
+                  "description": "Structured output accepted by FinishTool in CLI runs.",
+                  "properties": {
+                    "summary": {
+                      "description": "Concise summary of the changes made and the verification result observed.",
+                      "minLength": 1,
+                      "title": "Summary",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "title": "CliFinishOutput",
+                  "type": "object"
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        }
+      },
+      "response": {
+        "http_status": 200,
+        "body": "{\"id\":\"chatcmpl-f3f69a20-cde5-4656-9740-f263189666dd\",\"object\":\"chat.completion\",\"created\":1798089786,\"model\":\"openai/gpt-oss-120b\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"reasoning\":\"We need to inspect source.\",\"tool_calls\":[{\"id\":\"fc_84b91322-f358-48db-969f-c2e0cce4abf9\",\"type\":\"function\",\"function\":{\"name\":\"read\",\"arguments\":\"{\\\"line_end\\\":400,\\\"line_start\\\":1,\\\"path\\\":\\\"src/cache.py\\\"}\"}}]},\"logprobs\":null,\"finish_reason\":\"tool_calls\"}],\"usage\":{\"queue_time\":0.306654928,\"prompt_tokens\":1306,\"prompt_time\":0.030674959,\"completion_tokens\":46,\"completion_time\":0.062241588,\"total_tokens\":1352,\"total_time\":0.092916547,\"completion_tokens_details\":{\"reasoning_tokens\":7}},\"usage_breakdown\":null,\"system_fingerprint\":\"fp_6334eaf895\",\"x_groq\":{\"id\":\"req_01mak81h2ae0jar8fv65h51b8e\",\"seed\":452205630},\"service_tier\":\"on_demand\"}\n",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "reasoning": "We need to inspect source.",
+              "tool_calls": [
+                {
+                  "id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+                  "type": "function",
+                  "function": {
+                    "name": "read",
+                    "arguments": "{\"line_end\":400,\"line_start\":1,\"path\":\"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            "logprobs": null,
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "payload": {
+          "model": "openai/gpt-oss-120b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+            },
+            {
+              "role": "user",
+              "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "name": "run",
+              "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+                  "type": "function",
+                  "function": {
+                    "name": "read",
+                    "arguments": "{\"line_end\": 400, \"line_start\": 1, \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+              "name": "read",
+              "content": "1: from typing import Any\n2: \n3: \n4: class TTLCache:\n5:     \"\"\"Simple in-memory key-value cache with time-to-live expiry.\"\"\"\n6: \n7:     def __init__(self, ttl_seconds: float) -> None:\n8:         if ttl_seconds <= 0:\n9:             raise ValueError(\"ttl_seconds must be > 0\")\n10:         self._ttl = ttl_seconds\n11:         self._entries: dict[str, tuple[Any, float]] = {}\n12: \n13:     def set(self, key: str, value: Any, *, now: float) -> None:\n14:         self._entries[key] = (value, now + self._ttl)\n15: \n16:     def get(self, key: str, *, now: float) -> Any | None:\n17:         entry = self._entries.get(key)\n18:         if entry is None:\n19:             return None\n20:         value, expires_at = entry\n21:         if now > expires_at:\n22:             del self._entries[key]\n23:             return None\n24:         return value"
+            }
+          ],
+          "max_tokens": 2048,
+          "temperature": 0.0,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read",
+                "description": "Read a file (with optional start_line/end_line) or list a directory.",
+                "parameters": {
+                  "description": "Input arguments for the read tool.",
+                  "properties": {
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory path.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Start Line"
+                    },
+                    "end_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "End Line"
+                    }
+                  },
+                  "title": "ReadInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "write",
+                "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+                "parameters": {
+                  "description": "Input arguments for the write tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path for the new file.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "content": {
+                      "description": "Full text content to write.",
+                      "title": "Content",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "title": "WriteInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+                "parameters": {
+                  "description": "Input arguments for the exact-text edit tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path to the file to edit.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "old_text": {
+                      "description": "Exact text to replace (must match once).",
+                      "minLength": 1,
+                      "title": "Old Text",
+                      "type": "string"
+                    },
+                    "new_text": {
+                      "description": "Replacement text.",
+                      "title": "New Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                  ],
+                  "title": "EditInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "search",
+                "description": "Search workspace files for a regex pattern; returns file:line hits.",
+                "parameters": {
+                  "description": "Input arguments for the search tool.",
+                  "properties": {
+                    "pattern": {
+                      "description": "Regex pattern to search for.",
+                      "minLength": 1,
+                      "title": "Pattern",
+                      "type": "string"
+                    },
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory to search.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "max_hits": {
+                      "default": 50,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "title": "Max Hits",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "title": "SearchInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "run",
+                "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+                "parameters": {
+                  "description": "Input arguments for the run tool.",
+                  "properties": {
+                    "cmd": {
+                      "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Cmd",
+                      "type": "array"
+                    },
+                    "timeout_s": {
+                      "default": 30,
+                      "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                      "maximum": 300,
+                      "minimum": 1,
+                      "title": "Timeout S",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cmd"
+                  ],
+                  "title": "RunInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+                "parameters": {
+                  "description": "Structured output accepted by FinishTool in CLI runs.",
+                  "properties": {
+                    "summary": {
+                      "description": "Concise summary of the changes made and the verification result observed.",
+                      "minLength": 1,
+                      "title": "Summary",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "title": "CliFinishOutput",
+                  "type": "object"
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        }
+      },
+      "response": {
+        "http_status": 200,
+        "body": "{\"id\":\"chatcmpl-d07be0ae-9718-478f-bee2-e7e383659eaa\",\"object\":\"chat.completion\",\"created\":1798089787,\"model\":\"openai/gpt-oss-120b\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"reasoning\":\"The TTLCache.get uses condition now \\u003e expires_at, meaning at exact expiry (now == expires_at) it returns value, but test expects None. Should be now \\u003e= expires_at. Also need to delete entry when expired. So modify condition to now \\u003e= expires_at.\\n\\nLet's edit src/cache.py line 21.\",\"tool_calls\":[{\"id\":\"fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592\",\"type\":\"function\",\"function\":{\"name\":\"edit\",\"arguments\":\"{\\\"new_text\\\":\\\"        if now \\\\u003e= expires_at:\\\",\\\"old_text\\\":\\\"        if now \\\\u003e expires_at:\\\",\\\"path\\\":\\\"src/cache.py\\\"}\"}}]},\"logprobs\":null,\"finish_reason\":\"tool_calls\"}],\"usage\":{\"queue_time\":0.282054339,\"prompt_tokens\":1559,\"prompt_time\":0.039703664,\"completion_tokens\":106,\"completion_time\":0.17246974,\"total_tokens\":1665,\"total_time\":0.212173404,\"completion_tokens_details\":{\"reasoning_tokens\":64}},\"usage_breakdown\":null,\"system_fingerprint\":\"fp_f5a72866e5\",\"x_groq\":{\"id\":\"req_01mak81hhdegt8c920h3rkswrw\",\"seed\":957431697},\"service_tier\":\"on_demand\"}\n",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "reasoning": "The TTLCache.get uses condition now > expires_at, meaning at exact expiry (now == expires_at) it returns value, but test expects None. Should be now >= expires_at. Also need to delete entry when expired. So modify condition to now >= expires_at.\n\nLet's edit src/cache.py line 21.",
+              "tool_calls": [
+                {
+                  "id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+                  "type": "function",
+                  "function": {
+                    "name": "edit",
+                    "arguments": "{\"new_text\":\"        if now \\u003e= expires_at:\",\"old_text\":\"        if now \\u003e expires_at:\",\"path\":\"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            "logprobs": null,
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "payload": {
+          "model": "openai/gpt-oss-120b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+            },
+            {
+              "role": "user",
+              "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "name": "run",
+              "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+                  "type": "function",
+                  "function": {
+                    "name": "read",
+                    "arguments": "{\"line_end\": 400, \"line_start\": 1, \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+              "name": "read",
+              "content": "1: from typing import Any\n2: \n3: \n4: class TTLCache:\n5:     \"\"\"Simple in-memory key-value cache with time-to-live expiry.\"\"\"\n6: \n7:     def __init__(self, ttl_seconds: float) -> None:\n8:         if ttl_seconds <= 0:\n9:             raise ValueError(\"ttl_seconds must be > 0\")\n10:         self._ttl = ttl_seconds\n11:         self._entries: dict[str, tuple[Any, float]] = {}\n12: \n13:     def set(self, key: str, value: Any, *, now: float) -> None:\n14:         self._entries[key] = (value, now + self._ttl)\n15: \n16:     def get(self, key: str, *, now: float) -> Any | None:\n17:         entry = self._entries.get(key)\n18:         if entry is None:\n19:             return None\n20:         value, expires_at = entry\n21:         if now > expires_at:\n22:             del self._entries[key]\n23:             return None\n24:         return value"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+                  "type": "function",
+                  "function": {
+                    "name": "edit",
+                    "arguments": "{\"new_text\": \"        if now >= expires_at:\", \"old_text\": \"        if now > expires_at:\", \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+              "name": "edit",
+              "content": "Updated 'src/cache.py'.\n19:             return None\n20:         value, expires_at = entry\n21:         if now >= expires_at:\n22:             del self._entries[key]\n23:             return None"
+            }
+          ],
+          "max_tokens": 2048,
+          "temperature": 0.0,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read",
+                "description": "Read a file (with optional start_line/end_line) or list a directory.",
+                "parameters": {
+                  "description": "Input arguments for the read tool.",
+                  "properties": {
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory path.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Start Line"
+                    },
+                    "end_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "End Line"
+                    }
+                  },
+                  "title": "ReadInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "write",
+                "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+                "parameters": {
+                  "description": "Input arguments for the write tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path for the new file.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "content": {
+                      "description": "Full text content to write.",
+                      "title": "Content",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "title": "WriteInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+                "parameters": {
+                  "description": "Input arguments for the exact-text edit tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path to the file to edit.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "old_text": {
+                      "description": "Exact text to replace (must match once).",
+                      "minLength": 1,
+                      "title": "Old Text",
+                      "type": "string"
+                    },
+                    "new_text": {
+                      "description": "Replacement text.",
+                      "title": "New Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                  ],
+                  "title": "EditInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "search",
+                "description": "Search workspace files for a regex pattern; returns file:line hits.",
+                "parameters": {
+                  "description": "Input arguments for the search tool.",
+                  "properties": {
+                    "pattern": {
+                      "description": "Regex pattern to search for.",
+                      "minLength": 1,
+                      "title": "Pattern",
+                      "type": "string"
+                    },
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory to search.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "max_hits": {
+                      "default": 50,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "title": "Max Hits",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "title": "SearchInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "run",
+                "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+                "parameters": {
+                  "description": "Input arguments for the run tool.",
+                  "properties": {
+                    "cmd": {
+                      "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Cmd",
+                      "type": "array"
+                    },
+                    "timeout_s": {
+                      "default": 30,
+                      "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                      "maximum": 300,
+                      "minimum": 1,
+                      "title": "Timeout S",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cmd"
+                  ],
+                  "title": "RunInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+                "parameters": {
+                  "description": "Structured output accepted by FinishTool in CLI runs.",
+                  "properties": {
+                    "summary": {
+                      "description": "Concise summary of the changes made and the verification result observed.",
+                      "minLength": 1,
+                      "title": "Summary",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "title": "CliFinishOutput",
+                  "type": "object"
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        }
+      },
+      "response": {
+        "http_status": 200,
+        "body": "{\"id\":\"chatcmpl-1006491a-c4c8-46b5-957f-825864b0aff3\",\"object\":\"chat.completion\",\"created\":1798089787,\"model\":\"openai/gpt-oss-120b\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"reasoning\":\"Now run tests again.\",\"tool_calls\":[{\"id\":\"fc_598f91cd-b4a6-4fce-ae01-265d08052535\",\"type\":\"function\",\"function\":{\"name\":\"run\",\"arguments\":\"{\\\"cmd\\\":[\\\"pytest\\\",\\\"-q\\\"],\\\"timeout_s\\\":100}\"}}]},\"logprobs\":null,\"finish_reason\":\"tool_calls\"}],\"usage\":{\"queue_time\":0.319378049,\"prompt_tokens\":1654,\"prompt_time\":0.049706514,\"completion_tokens\":38,\"completion_time\":0.048384035,\"total_tokens\":1692,\"total_time\":0.098090549,\"completion_tokens_details\":{\"reasoning_tokens\":6}},\"usage_breakdown\":null,\"system_fingerprint\":\"fp_863d7a757a\",\"x_groq\":{\"id\":\"req_01mak81j2ketmtdz7rdd10t7q8\",\"seed\":2139035532},\"service_tier\":\"on_demand\"}\n",
+        "choices": [
+          {
+            "index": 0,
+            "message": {
+              "role": "assistant",
+              "reasoning": "Now run tests again.",
+              "tool_calls": [
+                {
+                  "id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\":[\"pytest\",\"-q\"],\"timeout_s\":100}"
+                  }
+                }
+              ]
+            },
+            "logprobs": null,
+            "finish_reason": "tool_calls"
+          }
+        ]
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "payload": {
+          "model": "openai/gpt-oss-120b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+            },
+            {
+              "role": "user",
+              "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "name": "run",
+              "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+                  "type": "function",
+                  "function": {
+                    "name": "read",
+                    "arguments": "{\"line_end\": 400, \"line_start\": 1, \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+              "name": "read",
+              "content": "1: from typing import Any\n2: \n3: \n4: class TTLCache:\n5:     \"\"\"Simple in-memory key-value cache with time-to-live expiry.\"\"\"\n6: \n7:     def __init__(self, ttl_seconds: float) -> None:\n8:         if ttl_seconds <= 0:\n9:             raise ValueError(\"ttl_seconds must be > 0\")\n10:         self._ttl = ttl_seconds\n11:         self._entries: dict[str, tuple[Any, float]] = {}\n12: \n13:     def set(self, key: str, value: Any, *, now: float) -> None:\n14:         self._entries[key] = (value, now + self._ttl)\n15: \n16:     def get(self, key: str, *, now: float) -> Any | None:\n17:         entry = self._entries.get(key)\n18:         if entry is None:\n19:             return None\n20:         value, expires_at = entry\n21:         if now > expires_at:\n22:             del self._entries[key]\n23:             return None\n24:         return value"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+                  "type": "function",
+                  "function": {
+                    "name": "edit",
+                    "arguments": "{\"new_text\": \"        if now >= expires_at:\", \"old_text\": \"        if now > expires_at:\", \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+              "name": "edit",
+              "content": "Updated 'src/cache.py'.\n19:             return None\n20:         value, expires_at = entry\n21:         if now >= expires_at:\n22:             del self._entries[key]\n23:             return None"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+              "name": "run",
+              "content": ".                                                                        [100%]\n1 passed in 0.02s"
+            }
+          ],
+          "max_tokens": 2048,
+          "temperature": 0.0,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read",
+                "description": "Read a file (with optional start_line/end_line) or list a directory.",
+                "parameters": {
+                  "description": "Input arguments for the read tool.",
+                  "properties": {
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory path.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Start Line"
+                    },
+                    "end_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "End Line"
+                    }
+                  },
+                  "title": "ReadInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "write",
+                "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+                "parameters": {
+                  "description": "Input arguments for the write tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path for the new file.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "content": {
+                      "description": "Full text content to write.",
+                      "title": "Content",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "title": "WriteInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+                "parameters": {
+                  "description": "Input arguments for the exact-text edit tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path to the file to edit.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "old_text": {
+                      "description": "Exact text to replace (must match once).",
+                      "minLength": 1,
+                      "title": "Old Text",
+                      "type": "string"
+                    },
+                    "new_text": {
+                      "description": "Replacement text.",
+                      "title": "New Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                  ],
+                  "title": "EditInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "search",
+                "description": "Search workspace files for a regex pattern; returns file:line hits.",
+                "parameters": {
+                  "description": "Input arguments for the search tool.",
+                  "properties": {
+                    "pattern": {
+                      "description": "Regex pattern to search for.",
+                      "minLength": 1,
+                      "title": "Pattern",
+                      "type": "string"
+                    },
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory to search.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "max_hits": {
+                      "default": 50,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "title": "Max Hits",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "title": "SearchInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "run",
+                "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+                "parameters": {
+                  "description": "Input arguments for the run tool.",
+                  "properties": {
+                    "cmd": {
+                      "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Cmd",
+                      "type": "array"
+                    },
+                    "timeout_s": {
+                      "default": 30,
+                      "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                      "maximum": 300,
+                      "minimum": 1,
+                      "title": "Timeout S",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cmd"
+                  ],
+                  "title": "RunInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+                "parameters": {
+                  "description": "Structured output accepted by FinishTool in CLI runs.",
+                  "properties": {
+                    "summary": {
+                      "description": "Concise summary of the changes made and the verification result observed.",
+                      "minLength": 1,
+                      "title": "Summary",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "title": "CliFinishOutput",
+                  "type": "object"
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        }
+      },
+      "response": {
+        "http_status": 429,
+        "body": "{\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 6932, Requested 1749. Please try again in 5.1075s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+        "error_code": "rate_limit_exceeded",
+        "error_message": "Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 6932, Requested 1749. Please try again in 5.1075s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing",
+        "failed_generation": null
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "payload": {
+          "model": "openai/gpt-oss-120b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+            },
+            {
+              "role": "user",
+              "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "name": "run",
+              "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+                  "type": "function",
+                  "function": {
+                    "name": "read",
+                    "arguments": "{\"line_end\": 400, \"line_start\": 1, \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+              "name": "read",
+              "content": "1: from typing import Any\n2: \n3: \n4: class TTLCache:\n5:     \"\"\"Simple in-memory key-value cache with time-to-live expiry.\"\"\"\n6: \n7:     def __init__(self, ttl_seconds: float) -> None:\n8:         if ttl_seconds <= 0:\n9:             raise ValueError(\"ttl_seconds must be > 0\")\n10:         self._ttl = ttl_seconds\n11:         self._entries: dict[str, tuple[Any, float]] = {}\n12: \n13:     def set(self, key: str, value: Any, *, now: float) -> None:\n14:         self._entries[key] = (value, now + self._ttl)\n15: \n16:     def get(self, key: str, *, now: float) -> Any | None:\n17:         entry = self._entries.get(key)\n18:         if entry is None:\n19:             return None\n20:         value, expires_at = entry\n21:         if now > expires_at:\n22:             del self._entries[key]\n23:             return None\n24:         return value"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+                  "type": "function",
+                  "function": {
+                    "name": "edit",
+                    "arguments": "{\"new_text\": \"        if now >= expires_at:\", \"old_text\": \"        if now > expires_at:\", \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+              "name": "edit",
+              "content": "Updated 'src/cache.py'.\n19:             return None\n20:         value, expires_at = entry\n21:         if now >= expires_at:\n22:             del self._entries[key]\n23:             return None"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+              "name": "run",
+              "content": ".                                                                        [100%]\n1 passed in 0.02s"
+            }
+          ],
+          "max_tokens": 2048,
+          "temperature": 0.0,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read",
+                "description": "Read a file (with optional start_line/end_line) or list a directory.",
+                "parameters": {
+                  "description": "Input arguments for the read tool.",
+                  "properties": {
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory path.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Start Line"
+                    },
+                    "end_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "End Line"
+                    }
+                  },
+                  "title": "ReadInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "write",
+                "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+                "parameters": {
+                  "description": "Input arguments for the write tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path for the new file.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "content": {
+                      "description": "Full text content to write.",
+                      "title": "Content",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "title": "WriteInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+                "parameters": {
+                  "description": "Input arguments for the exact-text edit tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path to the file to edit.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "old_text": {
+                      "description": "Exact text to replace (must match once).",
+                      "minLength": 1,
+                      "title": "Old Text",
+                      "type": "string"
+                    },
+                    "new_text": {
+                      "description": "Replacement text.",
+                      "title": "New Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                  ],
+                  "title": "EditInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "search",
+                "description": "Search workspace files for a regex pattern; returns file:line hits.",
+                "parameters": {
+                  "description": "Input arguments for the search tool.",
+                  "properties": {
+                    "pattern": {
+                      "description": "Regex pattern to search for.",
+                      "minLength": 1,
+                      "title": "Pattern",
+                      "type": "string"
+                    },
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory to search.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "max_hits": {
+                      "default": 50,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "title": "Max Hits",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "title": "SearchInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "run",
+                "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+                "parameters": {
+                  "description": "Input arguments for the run tool.",
+                  "properties": {
+                    "cmd": {
+                      "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Cmd",
+                      "type": "array"
+                    },
+                    "timeout_s": {
+                      "default": 30,
+                      "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                      "maximum": 300,
+                      "minimum": 1,
+                      "title": "Timeout S",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cmd"
+                  ],
+                  "title": "RunInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+                "parameters": {
+                  "description": "Structured output accepted by FinishTool in CLI runs.",
+                  "properties": {
+                    "summary": {
+                      "description": "Concise summary of the changes made and the verification result observed.",
+                      "minLength": 1,
+                      "title": "Summary",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "title": "CliFinishOutput",
+                  "type": "object"
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        }
+      },
+      "response": {
+        "http_status": 429,
+        "body": "{\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 6121, Requested 2020. Please try again in 1.057499999s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+        "error_code": "rate_limit_exceeded",
+        "error_message": "Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 6121, Requested 2020. Please try again in 1.057499999s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing",
+        "failed_generation": null
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "payload": {
+          "model": "openai/gpt-oss-120b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+            },
+            {
+              "role": "user",
+              "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "name": "run",
+              "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+                  "type": "function",
+                  "function": {
+                    "name": "read",
+                    "arguments": "{\"line_end\": 400, \"line_start\": 1, \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+              "name": "read",
+              "content": "1: from typing import Any\n2: \n3: \n4: class TTLCache:\n5:     \"\"\"Simple in-memory key-value cache with time-to-live expiry.\"\"\"\n6: \n7:     def __init__(self, ttl_seconds: float) -> None:\n8:         if ttl_seconds <= 0:\n9:             raise ValueError(\"ttl_seconds must be > 0\")\n10:         self._ttl = ttl_seconds\n11:         self._entries: dict[str, tuple[Any, float]] = {}\n12: \n13:     def set(self, key: str, value: Any, *, now: float) -> None:\n14:         self._entries[key] = (value, now + self._ttl)\n15: \n16:     def get(self, key: str, *, now: float) -> Any | None:\n17:         entry = self._entries.get(key)\n18:         if entry is None:\n19:             return None\n20:         value, expires_at = entry\n21:         if now > expires_at:\n22:             del self._entries[key]\n23:             return None\n24:         return value"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+                  "type": "function",
+                  "function": {
+                    "name": "edit",
+                    "arguments": "{\"new_text\": \"        if now >= expires_at:\", \"old_text\": \"        if now > expires_at:\", \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+              "name": "edit",
+              "content": "Updated 'src/cache.py'.\n19:             return None\n20:         value, expires_at = entry\n21:         if now >= expires_at:\n22:             del self._entries[key]\n23:             return None"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+              "name": "run",
+              "content": ".                                                                        [100%]\n1 passed in 0.02s"
+            }
+          ],
+          "max_tokens": 2048,
+          "temperature": 0.0,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read",
+                "description": "Read a file (with optional start_line/end_line) or list a directory.",
+                "parameters": {
+                  "description": "Input arguments for the read tool.",
+                  "properties": {
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory path.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Start Line"
+                    },
+                    "end_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "End Line"
+                    }
+                  },
+                  "title": "ReadInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "write",
+                "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+                "parameters": {
+                  "description": "Input arguments for the write tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path for the new file.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "content": {
+                      "description": "Full text content to write.",
+                      "title": "Content",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "title": "WriteInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+                "parameters": {
+                  "description": "Input arguments for the exact-text edit tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path to the file to edit.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "old_text": {
+                      "description": "Exact text to replace (must match once).",
+                      "minLength": 1,
+                      "title": "Old Text",
+                      "type": "string"
+                    },
+                    "new_text": {
+                      "description": "Replacement text.",
+                      "title": "New Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                  ],
+                  "title": "EditInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "search",
+                "description": "Search workspace files for a regex pattern; returns file:line hits.",
+                "parameters": {
+                  "description": "Input arguments for the search tool.",
+                  "properties": {
+                    "pattern": {
+                      "description": "Regex pattern to search for.",
+                      "minLength": 1,
+                      "title": "Pattern",
+                      "type": "string"
+                    },
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory to search.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "max_hits": {
+                      "default": 50,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "title": "Max Hits",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "title": "SearchInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "run",
+                "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+                "parameters": {
+                  "description": "Input arguments for the run tool.",
+                  "properties": {
+                    "cmd": {
+                      "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Cmd",
+                      "type": "array"
+                    },
+                    "timeout_s": {
+                      "default": 30,
+                      "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                      "maximum": 300,
+                      "minimum": 1,
+                      "title": "Timeout S",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cmd"
+                  ],
+                  "title": "RunInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+                "parameters": {
+                  "description": "Structured output accepted by FinishTool in CLI runs.",
+                  "properties": {
+                    "summary": {
+                      "description": "Concise summary of the changes made and the verification result observed.",
+                      "minLength": 1,
+                      "title": "Summary",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "title": "CliFinishOutput",
+                  "type": "object"
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        }
+      },
+      "response": {
+        "http_status": 400,
+        "body": "{\"error\":{\"message\":\"Tool choice is required, but model did not call a tool\",\"type\":\"invalid_request_error\",\"code\":\"tool_use_failed\",\"failed_generation\":\"{\\n  \\\"summary\\\": \\\"Adjusted TTLCache.get to treat entries as expired when now is equal to the expiry timestamp (changed \\u003e to \\u003e=). All tests now pass.\\\"\\n}\"}}\n",
+        "error_code": "tool_use_failed",
+        "error_message": "Tool choice is required, but model did not call a tool",
+        "failed_generation": "{\n  \"summary\": \"Adjusted TTLCache.get to treat entries as expired when now is equal to the expiry timestamp (changed > to >=). All tests now pass.\"\n}"
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "payload": {
+          "model": "openai/gpt-oss-120b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+            },
+            {
+              "role": "user",
+              "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "name": "run",
+              "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+                  "type": "function",
+                  "function": {
+                    "name": "read",
+                    "arguments": "{\"line_end\": 400, \"line_start\": 1, \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+              "name": "read",
+              "content": "1: from typing import Any\n2: \n3: \n4: class TTLCache:\n5:     \"\"\"Simple in-memory key-value cache with time-to-live expiry.\"\"\"\n6: \n7:     def __init__(self, ttl_seconds: float) -> None:\n8:         if ttl_seconds <= 0:\n9:             raise ValueError(\"ttl_seconds must be > 0\")\n10:         self._ttl = ttl_seconds\n11:         self._entries: dict[str, tuple[Any, float]] = {}\n12: \n13:     def set(self, key: str, value: Any, *, now: float) -> None:\n14:         self._entries[key] = (value, now + self._ttl)\n15: \n16:     def get(self, key: str, *, now: float) -> Any | None:\n17:         entry = self._entries.get(key)\n18:         if entry is None:\n19:             return None\n20:         value, expires_at = entry\n21:         if now > expires_at:\n22:             del self._entries[key]\n23:             return None\n24:         return value"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+                  "type": "function",
+                  "function": {
+                    "name": "edit",
+                    "arguments": "{\"new_text\": \"        if now >= expires_at:\", \"old_text\": \"        if now > expires_at:\", \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+              "name": "edit",
+              "content": "Updated 'src/cache.py'.\n19:             return None\n20:         value, expires_at = entry\n21:         if now >= expires_at:\n22:             del self._entries[key]\n23:             return None"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+              "name": "run",
+              "content": ".                                                                        [100%]\n1 passed in 0.02s"
+            },
+            {
+              "role": "user",
+              "content": "Your previous output could not be parsed. Call a tool (call finish if the work is done) with valid JSON object arguments."
+            }
+          ],
+          "max_tokens": 2048,
+          "temperature": 0.0,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read",
+                "description": "Read a file (with optional start_line/end_line) or list a directory.",
+                "parameters": {
+                  "description": "Input arguments for the read tool.",
+                  "properties": {
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory path.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Start Line"
+                    },
+                    "end_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "End Line"
+                    }
+                  },
+                  "title": "ReadInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "write",
+                "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+                "parameters": {
+                  "description": "Input arguments for the write tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path for the new file.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "content": {
+                      "description": "Full text content to write.",
+                      "title": "Content",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "title": "WriteInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+                "parameters": {
+                  "description": "Input arguments for the exact-text edit tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path to the file to edit.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "old_text": {
+                      "description": "Exact text to replace (must match once).",
+                      "minLength": 1,
+                      "title": "Old Text",
+                      "type": "string"
+                    },
+                    "new_text": {
+                      "description": "Replacement text.",
+                      "title": "New Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                  ],
+                  "title": "EditInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "search",
+                "description": "Search workspace files for a regex pattern; returns file:line hits.",
+                "parameters": {
+                  "description": "Input arguments for the search tool.",
+                  "properties": {
+                    "pattern": {
+                      "description": "Regex pattern to search for.",
+                      "minLength": 1,
+                      "title": "Pattern",
+                      "type": "string"
+                    },
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory to search.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "max_hits": {
+                      "default": 50,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "title": "Max Hits",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "title": "SearchInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "run",
+                "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+                "parameters": {
+                  "description": "Input arguments for the run tool.",
+                  "properties": {
+                    "cmd": {
+                      "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Cmd",
+                      "type": "array"
+                    },
+                    "timeout_s": {
+                      "default": 30,
+                      "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                      "maximum": 300,
+                      "minimum": 1,
+                      "title": "Timeout S",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cmd"
+                  ],
+                  "title": "RunInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+                "parameters": {
+                  "description": "Structured output accepted by FinishTool in CLI runs.",
+                  "properties": {
+                    "summary": {
+                      "description": "Concise summary of the changes made and the verification result observed.",
+                      "minLength": 1,
+                      "title": "Summary",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "title": "CliFinishOutput",
+                  "type": "object"
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        }
+      },
+      "response": {
+        "http_status": 429,
+        "body": "{\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 7548, Requested 1778. Please try again in 9.945s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+        "error_code": "rate_limit_exceeded",
+        "error_message": "Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 7548, Requested 1778. Please try again in 9.945s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing",
+        "failed_generation": null
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "payload": {
+          "model": "openai/gpt-oss-120b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+            },
+            {
+              "role": "user",
+              "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "name": "run",
+              "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+                  "type": "function",
+                  "function": {
+                    "name": "read",
+                    "arguments": "{\"line_end\": 400, \"line_start\": 1, \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+              "name": "read",
+              "content": "1: from typing import Any\n2: \n3: \n4: class TTLCache:\n5:     \"\"\"Simple in-memory key-value cache with time-to-live expiry.\"\"\"\n6: \n7:     def __init__(self, ttl_seconds: float) -> None:\n8:         if ttl_seconds <= 0:\n9:             raise ValueError(\"ttl_seconds must be > 0\")\n10:         self._ttl = ttl_seconds\n11:         self._entries: dict[str, tuple[Any, float]] = {}\n12: \n13:     def set(self, key: str, value: Any, *, now: float) -> None:\n14:         self._entries[key] = (value, now + self._ttl)\n15: \n16:     def get(self, key: str, *, now: float) -> Any | None:\n17:         entry = self._entries.get(key)\n18:         if entry is None:\n19:             return None\n20:         value, expires_at = entry\n21:         if now > expires_at:\n22:             del self._entries[key]\n23:             return None\n24:         return value"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+                  "type": "function",
+                  "function": {
+                    "name": "edit",
+                    "arguments": "{\"new_text\": \"        if now >= expires_at:\", \"old_text\": \"        if now > expires_at:\", \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+              "name": "edit",
+              "content": "Updated 'src/cache.py'.\n19:             return None\n20:         value, expires_at = entry\n21:         if now >= expires_at:\n22:             del self._entries[key]\n23:             return None"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+              "name": "run",
+              "content": ".                                                                        [100%]\n1 passed in 0.02s"
+            },
+            {
+              "role": "user",
+              "content": "Your previous output could not be parsed. Call a tool (call finish if the work is done) with valid JSON object arguments."
+            }
+          ],
+          "max_tokens": 2048,
+          "temperature": 0.0,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read",
+                "description": "Read a file (with optional start_line/end_line) or list a directory.",
+                "parameters": {
+                  "description": "Input arguments for the read tool.",
+                  "properties": {
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory path.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Start Line"
+                    },
+                    "end_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "End Line"
+                    }
+                  },
+                  "title": "ReadInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "write",
+                "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+                "parameters": {
+                  "description": "Input arguments for the write tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path for the new file.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "content": {
+                      "description": "Full text content to write.",
+                      "title": "Content",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "title": "WriteInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+                "parameters": {
+                  "description": "Input arguments for the exact-text edit tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path to the file to edit.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "old_text": {
+                      "description": "Exact text to replace (must match once).",
+                      "minLength": 1,
+                      "title": "Old Text",
+                      "type": "string"
+                    },
+                    "new_text": {
+                      "description": "Replacement text.",
+                      "title": "New Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                  ],
+                  "title": "EditInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "search",
+                "description": "Search workspace files for a regex pattern; returns file:line hits.",
+                "parameters": {
+                  "description": "Input arguments for the search tool.",
+                  "properties": {
+                    "pattern": {
+                      "description": "Regex pattern to search for.",
+                      "minLength": 1,
+                      "title": "Pattern",
+                      "type": "string"
+                    },
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory to search.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "max_hits": {
+                      "default": 50,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "title": "Max Hits",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "title": "SearchInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "run",
+                "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+                "parameters": {
+                  "description": "Input arguments for the run tool.",
+                  "properties": {
+                    "cmd": {
+                      "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Cmd",
+                      "type": "array"
+                    },
+                    "timeout_s": {
+                      "default": 30,
+                      "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                      "maximum": 300,
+                      "minimum": 1,
+                      "title": "Timeout S",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cmd"
+                  ],
+                  "title": "RunInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+                "parameters": {
+                  "description": "Structured output accepted by FinishTool in CLI runs.",
+                  "properties": {
+                    "summary": {
+                      "description": "Concise summary of the changes made and the verification result observed.",
+                      "minLength": 1,
+                      "title": "Summary",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "title": "CliFinishOutput",
+                  "type": "object"
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        }
+      },
+      "response": {
+        "http_status": 429,
+        "body": "{\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 6207, Requested 2030. Please try again in 1.777499999s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"tokens\",\"code\":\"rate_limit_exceeded\"}}\n",
+        "error_code": "rate_limit_exceeded",
+        "error_message": "Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on tokens per minute (TPM): Limit 8000, Used 6207, Requested 2030. Please try again in 1.777499999s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing",
+        "failed_generation": null
+      }
+    },
+    {
+      "request": {
+        "url": "https://api.groq.com/openai/v1/chat/completions",
+        "headers": {
+          "Content-Type": "application/json"
+        },
+        "payload": {
+          "model": "openai/gpt-oss-120b",
+          "messages": [
+            {
+              "role": "system",
+              "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+            },
+            {
+              "role": "user",
+              "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "name": "run",
+              "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+                  "type": "function",
+                  "function": {
+                    "name": "read",
+                    "arguments": "{\"line_end\": 400, \"line_start\": 1, \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+              "name": "read",
+              "content": "1: from typing import Any\n2: \n3: \n4: class TTLCache:\n5:     \"\"\"Simple in-memory key-value cache with time-to-live expiry.\"\"\"\n6: \n7:     def __init__(self, ttl_seconds: float) -> None:\n8:         if ttl_seconds <= 0:\n9:             raise ValueError(\"ttl_seconds must be > 0\")\n10:         self._ttl = ttl_seconds\n11:         self._entries: dict[str, tuple[Any, float]] = {}\n12: \n13:     def set(self, key: str, value: Any, *, now: float) -> None:\n14:         self._entries[key] = (value, now + self._ttl)\n15: \n16:     def get(self, key: str, *, now: float) -> Any | None:\n17:         entry = self._entries.get(key)\n18:         if entry is None:\n19:             return None\n20:         value, expires_at = entry\n21:         if now > expires_at:\n22:             del self._entries[key]\n23:             return None\n24:         return value"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+                  "type": "function",
+                  "function": {
+                    "name": "edit",
+                    "arguments": "{\"new_text\": \"        if now >= expires_at:\", \"old_text\": \"        if now > expires_at:\", \"path\": \"src/cache.py\"}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+              "name": "edit",
+              "content": "Updated 'src/cache.py'.\n19:             return None\n20:         value, expires_at = entry\n21:         if now >= expires_at:\n22:             del self._entries[key]\n23:             return None"
+            },
+            {
+              "role": "assistant",
+              "content": null,
+              "tool_calls": [
+                {
+                  "id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+                  "type": "function",
+                  "function": {
+                    "name": "run",
+                    "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+                  }
+                }
+              ]
+            },
+            {
+              "role": "tool",
+              "tool_call_id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+              "name": "run",
+              "content": ".                                                                        [100%]\n1 passed in 0.02s"
+            },
+            {
+              "role": "user",
+              "content": "Your previous output could not be parsed. Call a tool (call finish if the work is done) with valid JSON object arguments."
+            }
+          ],
+          "max_tokens": 2048,
+          "temperature": 0.0,
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "read",
+                "description": "Read a file (with optional start_line/end_line) or list a directory.",
+                "parameters": {
+                  "description": "Input arguments for the read tool.",
+                  "properties": {
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory path.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "start_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "Start Line"
+                    },
+                    "end_line": {
+                      "anyOf": [
+                        {
+                          "minimum": 1,
+                          "type": "integer"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ],
+                      "default": null,
+                      "title": "End Line"
+                    }
+                  },
+                  "title": "ReadInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "write",
+                "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+                "parameters": {
+                  "description": "Input arguments for the write tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path for the new file.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "content": {
+                      "description": "Full text content to write.",
+                      "title": "Content",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "content"
+                  ],
+                  "title": "WriteInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+                "parameters": {
+                  "description": "Input arguments for the exact-text edit tool.",
+                  "properties": {
+                    "path": {
+                      "description": "Relative path to the file to edit.",
+                      "minLength": 1,
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "old_text": {
+                      "description": "Exact text to replace (must match once).",
+                      "minLength": 1,
+                      "title": "Old Text",
+                      "type": "string"
+                    },
+                    "new_text": {
+                      "description": "Replacement text.",
+                      "title": "New Text",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "path",
+                    "old_text",
+                    "new_text"
+                  ],
+                  "title": "EditInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "search",
+                "description": "Search workspace files for a regex pattern; returns file:line hits.",
+                "parameters": {
+                  "description": "Input arguments for the search tool.",
+                  "properties": {
+                    "pattern": {
+                      "description": "Regex pattern to search for.",
+                      "minLength": 1,
+                      "title": "Pattern",
+                      "type": "string"
+                    },
+                    "path": {
+                      "default": ".",
+                      "description": "Relative file or directory to search.",
+                      "title": "Path",
+                      "type": "string"
+                    },
+                    "max_hits": {
+                      "default": 50,
+                      "maximum": 200,
+                      "minimum": 1,
+                      "title": "Max Hits",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "pattern"
+                  ],
+                  "title": "SearchInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "run",
+                "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+                "parameters": {
+                  "description": "Input arguments for the run tool.",
+                  "properties": {
+                    "cmd": {
+                      "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1,
+                      "title": "Cmd",
+                      "type": "array"
+                    },
+                    "timeout_s": {
+                      "default": 30,
+                      "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                      "maximum": 300,
+                      "minimum": 1,
+                      "title": "Timeout S",
+                      "type": "integer"
+                    }
+                  },
+                  "required": [
+                    "cmd"
+                  ],
+                  "title": "RunInput",
+                  "type": "object"
+                }
+              }
+            },
+            {
+              "type": "function",
+              "function": {
+                "name": "finish",
+                "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+                "parameters": {
+                  "description": "Structured output accepted by FinishTool in CLI runs.",
+                  "properties": {
+                    "summary": {
+                      "description": "Concise summary of the changes made and the verification result observed.",
+                      "minLength": 1,
+                      "title": "Summary",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "summary"
+                  ],
+                  "title": "CliFinishOutput",
+                  "type": "object"
+                }
+              }
+            }
+          ],
+          "tool_choice": "required"
+        }
+      },
+      "response": {
+        "http_status": 400,
+        "body": "{\"error\":{\"message\":\"Tool call validation failed: tool call validation failed: attempted to call tool 'json' which was not in request.tools\",\"type\":\"invalid_request_error\",\"code\":\"tool_use_failed\",\"failed_generation\":\"{\\\"name\\\": \\\"json\\\", \\\"arguments\\\": {\\n  \\\"summary\\\": \\\"Adjusted TTLCache.get to treat entries as expired when now is equal to the expiry timestamp (changed \\u003e to \\u003e=). All tests now pass.\\\"\\n}}\"}}\n",
+        "error_code": "tool_use_failed",
+        "error_message": "Tool call validation failed: tool call validation failed: attempted to call tool 'json' which was not in request.tools",
+        "failed_generation": "{\"name\": \"json\", \"arguments\": {\n  \"summary\": \"Adjusted TTLCache.get to treat entries as expired when now is equal to the expiry timestamp (changed > to >=). All tests now pass.\"\n}}"
+      }
+    }
+  ],
+  "baseline_failure": {
+    "http_status": 400,
+    "body": "{\"error\":{\"message\":\"Tool call validation failed: tool call validation failed: attempted to call tool 'json' which was not in request.tools\",\"type\":\"invalid_request_error\",\"code\":\"tool_use_failed\",\"failed_generation\":\"{\\\"name\\\": \\\"json\\\", \\\"arguments\\\": {\\n  \\\"summary\\\": \\\"Adjusted TTLCache.get to treat entries as expired when now is equal to the expiry timestamp (changed \\u003e to \\u003e=). All tests now pass.\\\"\\n}}\"}}\n",
+    "error_code": "tool_use_failed",
+    "error_message": "Tool call validation failed: tool call validation failed: attempted to call tool 'json' which was not in request.tools",
+    "failed_generation": "{\"name\": \"json\", \"arguments\": {\n  \"summary\": \"Adjusted TTLCache.get to treat entries as expired when now is equal to the expiry timestamp (changed > to >=). All tests now pass.\"\n}}"
+  },
+  "variant_a_reasoning_preserved": {
+    "reasoning_fields_added": 4,
+    "request_payload": {
+      "model": "openai/gpt-oss-120b",
+      "messages": [
+        {
+          "role": "system",
+          "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+        },
+        {
+          "role": "user",
+          "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "type": "function",
+              "function": {
+                "name": "run",
+                "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+              }
+            }
+          ],
+          "reasoning": "We need to run tests to see failure."
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+          "name": "run",
+          "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+              "type": "function",
+              "function": {
+                "name": "read",
+                "arguments": "{\"line_end\": 400, \"line_start\": 1, \"path\": \"src/cache.py\"}"
+              }
+            }
+          ],
+          "reasoning": "We need to inspect source."
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+          "name": "read",
+          "content": "1: from typing import Any\n2: \n3: \n4: class TTLCache:\n5:     \"\"\"Simple in-memory key-value cache with time-to-live expiry.\"\"\"\n6: \n7:     def __init__(self, ttl_seconds: float) -> None:\n8:         if ttl_seconds <= 0:\n9:             raise ValueError(\"ttl_seconds must be > 0\")\n10:         self._ttl = ttl_seconds\n11:         self._entries: dict[str, tuple[Any, float]] = {}\n12: \n13:     def set(self, key: str, value: Any, *, now: float) -> None:\n14:         self._entries[key] = (value, now + self._ttl)\n15: \n16:     def get(self, key: str, *, now: float) -> Any | None:\n17:         entry = self._entries.get(key)\n18:         if entry is None:\n19:             return None\n20:         value, expires_at = entry\n21:         if now > expires_at:\n22:             del self._entries[key]\n23:             return None\n24:         return value"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "arguments": "{\"new_text\": \"        if now >= expires_at:\", \"old_text\": \"        if now > expires_at:\", \"path\": \"src/cache.py\"}"
+              }
+            }
+          ],
+          "reasoning": "The TTLCache.get uses condition now > expires_at, meaning at exact expiry (now == expires_at) it returns value, but test expects None. Should be now >= expires_at. Also need to delete entry when expired. So modify condition to now >= expires_at.\n\nLet's edit src/cache.py line 21."
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+          "name": "edit",
+          "content": "Updated 'src/cache.py'.\n19:             return None\n20:         value, expires_at = entry\n21:         if now >= expires_at:\n22:             del self._entries[key]\n23:             return None"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+              "type": "function",
+              "function": {
+                "name": "run",
+                "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+              }
+            }
+          ],
+          "reasoning": "Now run tests again."
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+          "name": "run",
+          "content": ".                                                                        [100%]\n1 passed in 0.02s"
+        },
+        {
+          "role": "user",
+          "content": "Your previous output could not be parsed. Call a tool (call finish if the work is done) with valid JSON object arguments."
+        }
+      ],
+      "max_tokens": 2048,
+      "temperature": 0.0,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "read",
+            "description": "Read a file (with optional start_line/end_line) or list a directory.",
+            "parameters": {
+              "description": "Input arguments for the read tool.",
+              "properties": {
+                "path": {
+                  "default": ".",
+                  "description": "Relative file or directory path.",
+                  "title": "Path",
+                  "type": "string"
+                },
+                "start_line": {
+                  "anyOf": [
+                    {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Start Line"
+                },
+                "end_line": {
+                  "anyOf": [
+                    {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "End Line"
+                }
+              },
+              "title": "ReadInput",
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "write",
+            "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+            "parameters": {
+              "description": "Input arguments for the write tool.",
+              "properties": {
+                "path": {
+                  "description": "Relative path for the new file.",
+                  "minLength": 1,
+                  "title": "Path",
+                  "type": "string"
+                },
+                "content": {
+                  "description": "Full text content to write.",
+                  "title": "Content",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "content"
+              ],
+              "title": "WriteInput",
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+            "parameters": {
+              "description": "Input arguments for the exact-text edit tool.",
+              "properties": {
+                "path": {
+                  "description": "Relative path to the file to edit.",
+                  "minLength": 1,
+                  "title": "Path",
+                  "type": "string"
+                },
+                "old_text": {
+                  "description": "Exact text to replace (must match once).",
+                  "minLength": 1,
+                  "title": "Old Text",
+                  "type": "string"
+                },
+                "new_text": {
+                  "description": "Replacement text.",
+                  "title": "New Text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "old_text",
+                "new_text"
+              ],
+              "title": "EditInput",
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "search",
+            "description": "Search workspace files for a regex pattern; returns file:line hits.",
+            "parameters": {
+              "description": "Input arguments for the search tool.",
+              "properties": {
+                "pattern": {
+                  "description": "Regex pattern to search for.",
+                  "minLength": 1,
+                  "title": "Pattern",
+                  "type": "string"
+                },
+                "path": {
+                  "default": ".",
+                  "description": "Relative file or directory to search.",
+                  "title": "Path",
+                  "type": "string"
+                },
+                "max_hits": {
+                  "default": 50,
+                  "maximum": 200,
+                  "minimum": 1,
+                  "title": "Max Hits",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "pattern"
+              ],
+              "title": "SearchInput",
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "run",
+            "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+            "parameters": {
+              "description": "Input arguments for the run tool.",
+              "properties": {
+                "cmd": {
+                  "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "title": "Cmd",
+                  "type": "array"
+                },
+                "timeout_s": {
+                  "default": 30,
+                  "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                  "maximum": 300,
+                  "minimum": 1,
+                  "title": "Timeout S",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "cmd"
+              ],
+              "title": "RunInput",
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "finish",
+            "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+            "parameters": {
+              "description": "Structured output accepted by FinishTool in CLI runs.",
+              "properties": {
+                "summary": {
+                  "description": "Concise summary of the changes made and the verification result observed.",
+                  "minLength": 1,
+                  "title": "Summary",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "summary"
+              ],
+              "title": "CliFinishOutput",
+              "type": "object"
+            }
+          }
+        }
+      ],
+      "tool_choice": "required"
+    },
+    "response": {
+      "http_status": 429,
+      "body": "{\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"requests\",\"code\":\"rate_limit_exceeded\"}}\n",
+      "error_code": "rate_limit_exceeded",
+      "error_message": "Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing",
+      "failed_generation": null
+    }
+  },
+  "variant_b_reasoning_omitted": {
+    "request_payload": {
+      "model": "openai/gpt-oss-120b",
+      "messages": [
+        {
+          "role": "system",
+          "content": "# Developer Agent\n\nYou are the Developer agent running inside a controlled coding harness.\n\n## Workflow\n1. Inspect the repository (`read` on `\".\"`, then relevant source and test files).\n2. Run the project's test command before editing to observe the failure.\n3. Make the minimal, exact fix in existing source files using `edit`. Do not create new files with `write` unless the task requires it.\n4. Re-run the test command after your edit to verify the fix.\n5. Once checks pass, immediately call the `finish` tool matching its input schema. Do not make extra edits or exploratory calls after checks pass.\n\n## Rules\n- Never claim a check passed unless you ran it after your last edit and observed exit code 0.\n- Stay inside the repository workspace; do not modify existing tests or bypass policies.\n- Use each tool's JSON schema as the source of truth for its parameters, units, and constraints."
+        },
+        {
+          "role": "user",
+          "content": "Task (id: fix-cache-003): TTLCache.get returns stale entries at the exact expiry timestamp. Fix the expiry boundary.\nChecks on finish: pytest -q\nLimits: max_steps=25, token_cap=150000, wall_seconds=900\nProtocol: act and finish only via structured tool calls (plain text does not execute actions or complete the task)."
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+              "type": "function",
+              "function": {
+                "name": "run",
+                "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "fc_9b053558-8d8c-4bd8-b951-2a8ad930fdce",
+          "name": "run",
+          "content": "Exit code 1.\nF                                                                        [100%]\n================================== FAILURES ===================================\n_____________________ test_ttl_cache_expires_at_boundary ______________________\n\n    def test_ttl_cache_expires_at_boundary() -> None:\n        cache = TTLCache(ttl_seconds=10.0)\n        cache.set(\"k\", \"v\", now=0.0)\n        assert cache.get(\"k\", now=9.9) == \"v\"\n>       assert cache.get(\"k\", now=10.0) is None\nE       AssertionError: assert 'v' is None\nE        +  where 'v' = get('k', now=10.0)\nE        +    where get = <src.cache.TTLCache object at 0x000001EF428866F0>.get\n\ntests\\test_cache.py:13: AssertionError\n=========================== short test summary info ===========================\nFAILED tests/test_cache.py::test_ttl_cache_expires_at_boundary - AssertionErr...\n1 failed in 0.07s"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+              "type": "function",
+              "function": {
+                "name": "read",
+                "arguments": "{\"line_end\": 400, \"line_start\": 1, \"path\": \"src/cache.py\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "fc_84b91322-f358-48db-969f-c2e0cce4abf9",
+          "name": "read",
+          "content": "1: from typing import Any\n2: \n3: \n4: class TTLCache:\n5:     \"\"\"Simple in-memory key-value cache with time-to-live expiry.\"\"\"\n6: \n7:     def __init__(self, ttl_seconds: float) -> None:\n8:         if ttl_seconds <= 0:\n9:             raise ValueError(\"ttl_seconds must be > 0\")\n10:         self._ttl = ttl_seconds\n11:         self._entries: dict[str, tuple[Any, float]] = {}\n12: \n13:     def set(self, key: str, value: Any, *, now: float) -> None:\n14:         self._entries[key] = (value, now + self._ttl)\n15: \n16:     def get(self, key: str, *, now: float) -> Any | None:\n17:         entry = self._entries.get(key)\n18:         if entry is None:\n19:             return None\n20:         value, expires_at = entry\n21:         if now > expires_at:\n22:             del self._entries[key]\n23:             return None\n24:         return value"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+              "type": "function",
+              "function": {
+                "name": "edit",
+                "arguments": "{\"new_text\": \"        if now >= expires_at:\", \"old_text\": \"        if now > expires_at:\", \"path\": \"src/cache.py\"}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "fc_3ae79d0b-fe4f-453c-85c3-0cdf6e802592",
+          "name": "edit",
+          "content": "Updated 'src/cache.py'.\n19:             return None\n20:         value, expires_at = entry\n21:         if now >= expires_at:\n22:             del self._entries[key]\n23:             return None"
+        },
+        {
+          "role": "assistant",
+          "content": null,
+          "tool_calls": [
+            {
+              "id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+              "type": "function",
+              "function": {
+                "name": "run",
+                "arguments": "{\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 100}"
+              }
+            }
+          ]
+        },
+        {
+          "role": "tool",
+          "tool_call_id": "fc_598f91cd-b4a6-4fce-ae01-265d08052535",
+          "name": "run",
+          "content": ".                                                                        [100%]\n1 passed in 0.02s"
+        },
+        {
+          "role": "user",
+          "content": "Your previous output could not be parsed. Call a tool (call finish if the work is done) with valid JSON object arguments."
+        }
+      ],
+      "max_tokens": 2048,
+      "temperature": 0.0,
+      "tools": [
+        {
+          "type": "function",
+          "function": {
+            "name": "read",
+            "description": "Read a file (with optional start_line/end_line) or list a directory.",
+            "parameters": {
+              "description": "Input arguments for the read tool.",
+              "properties": {
+                "path": {
+                  "default": ".",
+                  "description": "Relative file or directory path.",
+                  "title": "Path",
+                  "type": "string"
+                },
+                "start_line": {
+                  "anyOf": [
+                    {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "Start Line"
+                },
+                "end_line": {
+                  "anyOf": [
+                    {
+                      "minimum": 1,
+                      "type": "integer"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "default": null,
+                  "title": "End Line"
+                }
+              },
+              "title": "ReadInput",
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "write",
+            "description": "Create a new file with the given content, or overwrite an existing file only if it was already read in this run.",
+            "parameters": {
+              "description": "Input arguments for the write tool.",
+              "properties": {
+                "path": {
+                  "description": "Relative path for the new file.",
+                  "minLength": 1,
+                  "title": "Path",
+                  "type": "string"
+                },
+                "content": {
+                  "description": "Full text content to write.",
+                  "title": "Content",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "content"
+              ],
+              "title": "WriteInput",
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "edit",
+            "description": "Edit an existing file by replacing an exact unique old_text with new_text.",
+            "parameters": {
+              "description": "Input arguments for the exact-text edit tool.",
+              "properties": {
+                "path": {
+                  "description": "Relative path to the file to edit.",
+                  "minLength": 1,
+                  "title": "Path",
+                  "type": "string"
+                },
+                "old_text": {
+                  "description": "Exact text to replace (must match once).",
+                  "minLength": 1,
+                  "title": "Old Text",
+                  "type": "string"
+                },
+                "new_text": {
+                  "description": "Replacement text.",
+                  "title": "New Text",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "old_text",
+                "new_text"
+              ],
+              "title": "EditInput",
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "search",
+            "description": "Search workspace files for a regex pattern; returns file:line hits.",
+            "parameters": {
+              "description": "Input arguments for the search tool.",
+              "properties": {
+                "pattern": {
+                  "description": "Regex pattern to search for.",
+                  "minLength": 1,
+                  "title": "Pattern",
+                  "type": "string"
+                },
+                "path": {
+                  "default": ".",
+                  "description": "Relative file or directory to search.",
+                  "title": "Path",
+                  "type": "string"
+                },
+                "max_hits": {
+                  "default": 50,
+                  "maximum": 200,
+                  "minimum": 1,
+                  "title": "Max Hits",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "pattern"
+              ],
+              "title": "SearchInput",
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "run",
+            "description": "Run a command in the workspace sandbox with a timeout in SECONDS (integer 1-300, default 30; NEVER milliseconds). Omit timeout_s to use the default 30s, e.g. {\"cmd\": [\"pytest\", \"-q\"]} or {\"cmd\": [\"pytest\", \"-q\"], \"timeout_s\": 60}.",
+            "parameters": {
+              "description": "Input arguments for the run tool.",
+              "properties": {
+                "cmd": {
+                  "description": "Command argv list to execute directly without a shell wrapper (e.g. [\"pytest\", \"-q\"] or [\"python\", \"-m\", \"pytest\", \"-q\"]). Do not wrap commands in bash -lc / sh -c.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "minItems": 1,
+                  "title": "Cmd",
+                  "type": "array"
+                },
+                "timeout_s": {
+                  "default": 30,
+                  "description": "Command timeout in SECONDS (NOT milliseconds). Valid integer range: 1 to 300; default: 30. Examples: 30, 60, 120. Omit timeout_s to use the 30-second default.",
+                  "maximum": 300,
+                  "minimum": 1,
+                  "title": "Timeout S",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "cmd"
+              ],
+              "title": "RunInput",
+              "type": "object"
+            }
+          }
+        },
+        {
+          "type": "function",
+          "function": {
+            "name": "finish",
+            "description": "REQUIRED to complete the task: call this tool with the structured output matching its schema. Triggers verification checks; plain text replies do not finish the task.",
+            "parameters": {
+              "description": "Structured output accepted by FinishTool in CLI runs.",
+              "properties": {
+                "summary": {
+                  "description": "Concise summary of the changes made and the verification result observed.",
+                  "minLength": 1,
+                  "title": "Summary",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "summary"
+              ],
+              "title": "CliFinishOutput",
+              "type": "object"
+            }
+          }
+        }
+      ],
+      "tool_choice": "required"
+    },
+    "response": {
+      "http_status": 429,
+      "body": "{\"error\":{\"message\":\"Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing\",\"type\":\"requests\",\"code\":\"rate_limit_exceeded\"}}\n",
+      "error_code": "rate_limit_exceeded",
+      "error_message": "Rate limit reached for model `openai/gpt-oss-120b` in organization `org_01mahfq3hve8pva37n7sm25nf1` service tier `on_demand` on requests per day (RPD): Limit 100, Used 100, Requested 1. Please try again in 14m24s. Need more tokens? Upgrade to Dev Tier today at https://console.groq.com/settings/billing",
+      "failed_generation": null
+    }
+  }
+}
