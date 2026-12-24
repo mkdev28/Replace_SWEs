@@ -214,14 +214,6 @@ def _format_tool_validation_feedback(
     )
 
 
-def _is_developer_agent(messages: list[dict[str, Any]]) -> bool:
-    for msg in messages:
-        if msg.get("role") == "system":
-            content = str(msg.get("content") or "")
-            return content.lstrip().startswith("# Developer Agent")
-    return False
-
-
 def _parse_tool_use_failed(
     status: int,
     body: str,
@@ -415,9 +407,7 @@ class OpenAICompatibleAdapter:
         }
         if tools:
             payload["tools"] = tools
-            payload["tool_choice"] = (
-                "required" if _is_developer_agent(messages) else "auto"
-            )
+            payload["tool_choice"] = "auto"
 
         for attempt in range(self._max_retries + 1):
             try:

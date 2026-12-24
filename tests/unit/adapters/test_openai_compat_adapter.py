@@ -568,7 +568,7 @@ def test_openai_compat_logs_rejected_code_and_failed_generation(
         assert "super-secret-api-key" not in msg
 
 
-def test_openai_compat_sets_tool_choice_required_for_developer_agent() -> None:
+def test_openai_compat_sets_tool_choice_auto_for_developer_agent() -> None:
     captured_payloads: list[dict[str, Any]] = []
 
     def transport(
@@ -600,7 +600,7 @@ def test_openai_compat_sets_tool_choice_required_for_developer_agent() -> None:
         model="openai/gpt-oss-120b",
         max_tokens=256,
     )
-    assert captured_payloads[0]["tool_choice"] == "required"
+    assert captured_payloads[0]["tool_choice"] == "auto"
 
 
 def test_parse_retry_after_supports_seconds_http_date_and_fallbacks() -> None:
