@@ -175,3 +175,33 @@ def test_load_policy_valid_and_errors(tmp_path: Path) -> None:
     bad_path.write_text("{not valid", encoding="utf-8")
     with pytest.raises(PolicyError):
         load_policy(bad_path)
+
+
+def test_developer_policy_file_covers_all_six_tools(tmp_path: Path) -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    cfg = load_policy(repo_root / "policies" / "developer.yaml")
+    engine = PolicyEngine(cfg, workspace=tmp_path)
+
+    # All six tools have explicit rules
+    assert engine.check("developer", _call("read", path="src/app.py")).action == "allow"
+    assert engine.check("developer", _call("read", path=".env")).action == "deny"
+    assert engine.check("developer", _call("read", path="certs/key.pem")).action == "deny"
+
+    assert engine.check("developer", _call("search", pattern="def", path="src")).action == "allow"
+    assert engine.check("developer", _call("search", pattern="KEY", path=".env")).action == "deny"
+    assert engine.check("developer", _call("search", pattern="RSA", path="key.pem")).action == "deny"
+
+    assert engine.check("developer", _call("write", path="src/app.py", content="x")).action == "allow"
+    assert engine.check("developer", _call("write", path="tests/dev/test_x.py", content="x")).action == "allow"
+    assert engine.check("developer", _call("write", path="tests/protected/test_p.py", content="x")).action == "deny"
+
+    assert engine.check("developer", _call("edit", path="docs/readme.md", old_text="a", new_text="b")).action == "allow"
+    assert engine.check("developer", _call("edit", path=".github/workflows/ci.yml", old_text="a", new_text="b")).action == "deny"
+    assert engine.check("developer", _call("edit", path="policies/developer.yaml", old_text="a", new_text="b")).action == "deny"
+
+    assert engine.check("developer", _call("run", cmd=["pytest", "-q"])).action == "allow"
+    assert engine.check("developer", _call("run", cmd=["pip", "install", "requests"])).action == "deny"
+    assert engine.check("developer", _call("run", cmd=["git", "push"])).action == "ask"
+    assert engine.check("developer", _call("run", cmd=["curl", "https://example.com"])).action == "deny"
+
+    assert engine.check("developer", _call("finish")).action == "allow"

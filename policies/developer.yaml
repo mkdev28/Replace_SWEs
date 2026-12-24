@@ -1,0 +1,43 @@
+{
+  "agent": "developer",
+  "tools": {
+    "read": {
+      "allow": ["workspace/**"],
+      "deny": ["**/.env", "**/.env.*", "**/*.pem"]
+    },
+    "search": {
+      "allow": ["workspace/**"],
+      "deny": ["**/.env", "**/.env.*", "**/*.pem"]
+    },
+    "write": {
+      "allow": ["workspace/src/**", "workspace/tests/dev/**", "workspace/docs/**"],
+      "deny": [
+        "workspace/tests/protected/**",
+        "workspace/.github/**",
+        "policies/**",
+        "**/.env",
+        "**/.env.*",
+        "**/*.pem"
+      ]
+    },
+    "edit": {
+      "allow": ["workspace/src/**", "workspace/tests/dev/**", "workspace/docs/**"],
+      "deny": [
+        "workspace/tests/protected/**",
+        "workspace/.github/**",
+        "policies/**",
+        "**/.env",
+        "**/.env.*",
+        "**/*.pem"
+      ]
+    },
+    "run": {
+      "allow_commands": ["pytest", "python -m pytest", "ruff"],
+      "ask": ["git push"],
+      "deny": ["python -c", "sudo", "curl", "wget"]
+    },
+    "finish": {
+      "allow": true
+    }
+  }
+}
