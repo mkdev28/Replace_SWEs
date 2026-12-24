@@ -357,6 +357,55 @@ def _handle_reply_tools(
     return None
 
 
+def _try_plain_text_finish(
+    text: str | None,
+    config: AgentConfig,
+    ctx: RunContext,
+    state: LoopState,
+    check_runner: CheckRunner | None,
+    output_models: dict[str, type[BaseModel]] | None,
+) -> tuple[bool, RunResult | None]:
+    """Run finish policy and done checks for a plain-text reply when files changed."""
+    trimmed = (text or "").strip()
+    if not trimmed or not state.changed_files or not config.checks or check_runner is None:
+        return False, None
+
+    state.consecutive_nudges = 0
+    synthetic_call = ToolCall(
+        id=f"plain_finish_{state.steps}",
+        name="finish",
+        args={"summary": trimmed},
+    )
+    decision = ctx.policy.check(config.name, synthetic_call)
+    if decision.action == "deny":
+        reason = decision.reason or "Denied by policy."
+        state.failed_finishes += 1
+        state.record_error(f"finish: {reason}")
+        state.messages.append({"role": "assistant", "content": trimmed})
+        state.messages.append({"role": "user", "content": f"finish denied: {reason}"})
+        return True, None
+    if decision.action == "ask":
+        approval = _request_approval(ctx.approvals, synthetic_call)
+        if not approval.ok:
+            state.failed_finishes += 1
+            state.record_error(f"finish: {approval.output}")
+            state.messages.append({"role": "assistant", "content": trimmed})
+            state.messages.append({"role": "user", "content": f"finish denied: {approval.output}"})
+            return True, None
+
+    state.messages.append({"role": "assistant", "content": trimmed})
+    done = _evaluate_finish(
+        synthetic_call,
+        ToolResult(ok=True, output=trimmed),
+        config,
+        ctx,
+        state,
+        check_runner,
+        output_models,
+    )
+    return True, done
+
+
 def run_agent(
     config: AgentConfig,
     inputs: BaseModel,
@@ -437,6 +486,18 @@ def run_agent(
         _emit(ctx.events, "model_call", model_event)
 
         if not reply.tool_calls:
+            handled, done_result = _try_plain_text_finish(
+                reply.text,
+                config,
+                ctx,
+                state,
+                check_runner,
+                output_models,
+            )
+            if handled:
+                if done_result is not None:
+                    return done_result
+                continue
             state.nudges += 1
             state.consecutive_nudges += 1
             if state.consecutive_nudges > 2:
