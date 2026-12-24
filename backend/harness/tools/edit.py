@@ -1,7 +1,23 @@
+from pathlib import Path
+
 from pydantic import BaseModel, Field
 
 from backend.harness.tools.path_guard import resolve_workspace_path
 from backend.schemas.tool import ToolResult
+
+
+def _python_syntax_warning(target: Path, text: str) -> str:
+    if target.suffix != ".py":
+        return ""
+    try:
+        compile(text, str(target), "exec")
+    except SyntaxError as exc:
+        line_info = f" at line {exc.lineno}" if exc.lineno else ""
+        return (
+            f"\nWarning: {type(exc).__name__}{line_info}: {exc.msg}. "
+            "Check indentation and fix it with edit."
+        )
+    return ""
 
 
 class EditInput(BaseModel):
@@ -48,11 +64,16 @@ class EditTool:
         if target.is_dir():
             return ToolResult(ok=False, output=f"Path '{args.path}' is a directory.")
         if args.old_text == args.new_text:
+            syntax_note = ""
+            if target.suffix == ".py":
+                syntax_note = _python_syntax_warning(
+                    target, target.read_bytes().decode("utf-8")
+                )
             return ToolResult(
                 ok=False,
                 output=(
                     f"No changes made to '{args.path}': "
-                    "old_text and new_text are identical."
+                    f"old_text and new_text are identical.{syntax_note}"
                 ),
             )
 
@@ -80,4 +101,5 @@ class EditTool:
         target.write_bytes(updated.encode("utf-8"))
         snippet = _format_edit_context(updated, start_offset, args.new_text)
         output = f"Updated '{args.path}'.\n{snippet}" if snippet else f"Updated '{args.path}'."
+        output += _python_syntax_warning(target, updated)
         return ToolResult(ok=True, output=output)

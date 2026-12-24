@@ -173,3 +173,4 @@ def test_edit_returns_changed_lines_with_surrounding_context(tmp_path: Path) -> 
     assert "5:     if not 0 <= percent <= 100:" in res.output
     assert '6:         raise ValueError("percent must be between 0 and 100")' in res.output
     assert "7: return round(price - (price * percent / 100), 2)" in res.output
+    assert "SyntaxError" in res.output
