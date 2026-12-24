@@ -36,7 +36,7 @@ def _git_init_repo(tmp_path: Path) -> Path:
     (repo / "tests" / "protected" / "test_p.py").write_text("assert True\n", encoding="utf-8")
 
     for args in (("init", "-b", "main"), ("add", "-A"), ("commit", "-m", "init")):
-        proc = subprocess.run(["git", *args], cwd=str(repo), env=env, capture_output=True, text=True)
+        proc = subprocess.run(["git", *args], cwd=str(repo), env=env, capture_output=True, text=True, check=False)
         assert proc.returncode == 0, proc.stderr
     return repo
 

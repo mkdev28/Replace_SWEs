@@ -45,9 +45,9 @@ def _git_init_repo(tmp_path: Path) -> Path:
             (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
             (repo / "tests" / "protected").mkdir(parents=True)
             (repo / "tests" / "protected" / "test_p.py").write_text("assert True\n", encoding="utf-8")
-        proc = subprocess.run(["git", *args], cwd=str(repo), env=env, capture_output=True, text=True)
+        proc = subprocess.run(["git", *args], cwd=str(repo), env=env, capture_output=True, text=True, check=False)
         assert proc.returncode == 0, proc.stderr
-    proc = subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), env=env, capture_output=True, text=True)
+    proc = subprocess.run(["git", "commit", "-m", "init"], cwd=str(repo), env=env, capture_output=True, text=True, check=False)
     assert proc.returncode == 0, proc.stderr
     return repo
 

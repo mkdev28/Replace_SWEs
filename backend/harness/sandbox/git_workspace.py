@@ -7,9 +7,9 @@ import re
 import shutil
 import subprocess
 import tempfile
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Iterable
 
 from pydantic import BaseModel, Field
 
@@ -35,7 +35,7 @@ def validate_run_id(run_id: str) -> str:
     """Validate run_id so it cannot inject Git flags, traversal, or ref syntax."""
     if not isinstance(run_id, str) or not run_id:
         raise ValueError("run_id must be a non-empty string")
-    if run_id.startswith("-") or run_id.endswith(".") or run_id.endswith(".lock"):
+    if run_id.startswith("-") or run_id.endswith((".", ".lock")):
         raise ValueError(f"Invalid run_id '{run_id}': forbidden prefix/suffix")
     if any(sub in run_id for sub in _REF_FORBIDDEN_SUBSTRINGS):
         raise ValueError(f"Invalid run_id '{run_id}': contains forbidden sequence")
