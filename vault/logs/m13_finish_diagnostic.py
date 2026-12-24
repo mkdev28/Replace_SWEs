@@ -13,7 +13,7 @@ import os
 import sys
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,8 +24,8 @@ if str(ROOT) not in sys.path:
 from backend.harness.adapters.openai_compat import OpenAICompatibleAdapter
 from backend.harness.loop.first_runs import (
     DEFAULT_GROQ_BASE_URL,
-    _ToolValidationRepairAdapter,
     _default_raw_http,
+    _ToolValidationRepairAdapter,
     make_rate_limit_transport,
     run_eval_task,
 )
@@ -184,7 +184,7 @@ def main() -> int:
     ]
 
     artifact: dict[str, Any] = {
-        "captured_at": datetime.now(timezone.utc).isoformat(),
+        "captured_at": datetime.now(UTC).isoformat(),
         "task_id": args.task,
         "model_alias": run_result.model_alias,
         "model_id": run_result.model_id,
@@ -220,7 +220,7 @@ def main() -> int:
 
     out_dir = Path("vault/logs")
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
     out_path = out_dir / f"M13-finish-diagnostic-{stamp}.json"
     out_path.write_text(json.dumps(artifact, indent=2) + "\n", encoding="utf-8")
 
