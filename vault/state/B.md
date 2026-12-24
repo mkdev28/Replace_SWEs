@@ -1,4 +1,4 @@
 # State: developer B
-- Current module: M13 (done; accepted and merged in PR #27 at `5c8a782`)
-- Next action: plan next module (`/h-plan M16`, or `M18`)
+- Current module: M16 (built on `mod/M16-git-workspace-and-approvals`; ready for `/h-verify M16` and human review)
+- Next action: run `/h-verify M16` (or `/h-close M16`), push branch, open PR
 - Blocked on: nothing
