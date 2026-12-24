@@ -687,3 +687,73 @@ def test_openai_compat_caps_exponential_backoff_and_raises_rate_limit_error() ->
         adapter.call([{"role": "user", "content": "hi"}], [], model="m", max_tokens=16)
     assert sleeps == [2.0, 4.0, 5.0, 5.0]
     assert exc_info.value.attempts == 5
+
+
+def test_openai_compat_preserves_gemini_thought_signature_on_tool_calls() -> None:
+    captured_payloads: list[dict[str, Any]] = []
+    sig = "opaque-gemini-thought-sig-12345"
+
+    def transport(
+        url: str, headers: dict[str, str], payload: dict[str, Any], timeout_s: float
+    ) -> tuple[int, str]:
+        captured_payloads.append(payload)
+        if len(captured_payloads) == 1:
+            return _ok_response(
+                tool_calls=[
+                    {
+                        "id": "call_gem_1",
+                        "type": "function",
+                        "function": {"name": "read", "arguments": '{"path": "a.py"}'},
+                        "extra_content": {"google": {"thought_signature": sig}},
+                    }
+                ],
+                finish_reason="tool_calls",
+            )
+        return _ok_response(content="done", finish_reason="stop")
+
+    adapter = OpenAICompatibleAdapter(
+        base_url="https://generativelanguage.googleapis.com/v1beta/openai/",
+        api_key="test-key",
+        transport=transport,
+    )
+    reply1 = adapter.call(
+        [{"role": "user", "content": "read a.py"}],
+        [{"type": "function", "function": {"name": "read"}}],
+        model="gemini-2.5-flash",
+        max_tokens=128,
+    )
+    assert reply1.tool_calls[0].id == "call_gem_1"
+
+    # Follow-up request carries the assistant tool_calls history without extra_content;
+    # adapter must re-attach extra_content.google.thought_signature unchanged.
+    history = [
+        {"role": "user", "content": "read a.py"},
+        {
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [
+                {
+                    "id": "call_gem_1",
+                    "type": "function",
+                    "function": {"name": "read", "arguments": '{"path": "a.py"}'},
+                }
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "call_gem_1",
+            "name": "read",
+            "content": "print(1)",
+        },
+    ]
+    adapter.call(
+        history,
+        [{"type": "function", "function": {"name": "read"}}],
+        model="gemini-2.5-flash",
+        max_tokens=128,
+    )
+    assert captured_payloads[0]["tool_choice"] == "auto"
+    sent_tc = captured_payloads[1]["messages"][1]["tool_calls"][0]
+    assert sent_tc["extra_content"] == {"google": {"thought_signature": sig}}
+    # Original caller history dict must not be mutated
+    assert "extra_content" not in history[1]["tool_calls"][0]

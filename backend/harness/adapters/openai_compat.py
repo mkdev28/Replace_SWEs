@@ -1,3 +1,4 @@
+import copy
 import email.utils
 import json
 import logging
@@ -304,6 +305,7 @@ def _parse_reply(
     *,
     model: str,
     prices: dict[str, tuple[float, float]] | None,
+    extra_content_store: dict[str, dict[str, Any]] | None = None,
 ) -> ModelReply:
     try:
         data = json.loads(raw_body)
@@ -339,6 +341,9 @@ def _parse_reply(
                     f"Tool '{name}' arguments must be a JSON object"
                 )
             args = parsed
+        raw_extra = raw_tc.get("extra_content")
+        if extra_content_store is not None and tc_id and isinstance(raw_extra, dict):
+            extra_content_store[tc_id] = copy.deepcopy(raw_extra)
         tool_calls.append(ToolCall(id=tc_id, name=name, args=args))
 
     raw_usage = data.get("usage") or {}
@@ -385,6 +390,37 @@ class OpenAICompatibleAdapter:
         self._max_wait_s = max_wait_s
         self._transport = transport or _default_transport
         self._sleep = sleep or time.sleep
+        self._tool_call_extra_content: dict[str, dict[str, Any]] = {}
+
+    def _attach_extra_content(
+        self,
+        messages: list[dict[str, Any]],
+    ) -> list[dict[str, Any]]:
+        if not self._tool_call_extra_content:
+            return messages
+        patched: list[dict[str, Any]] = []
+        for msg in messages:
+            if msg.get("role") == "assistant" and msg.get("tool_calls"):
+                new_tcs: list[dict[str, Any]] = []
+                changed = False
+                for tc in msg["tool_calls"]:
+                    if isinstance(tc, dict):
+                        tc_id = str(tc.get("id") or "")
+                        extra = self._tool_call_extra_content.get(tc_id)
+                        if extra is not None and "extra_content" not in tc:
+                            tc_copy = dict(tc)
+                            tc_copy["extra_content"] = copy.deepcopy(extra)
+                            new_tcs.append(tc_copy)
+                            changed = True
+                            continue
+                    new_tcs.append(tc)
+                if changed:
+                    msg_copy = dict(msg)
+                    msg_copy["tool_calls"] = new_tcs
+                    patched.append(msg_copy)
+                    continue
+            patched.append(msg)
+        return patched
 
     def _send_with_retries(
         self,
@@ -401,7 +437,7 @@ class OpenAICompatibleAdapter:
         }
         payload: dict[str, Any] = {
             "model": model,
-            "messages": messages,
+            "messages": self._attach_extra_content(messages),
             "max_tokens": max_tokens,
             "temperature": temperature,
         }
@@ -462,7 +498,12 @@ class OpenAICompatibleAdapter:
                     raise tool_use_failed
                 raise AdapterError(f"Model API error HTTP {status}: {body[:600]}")
 
-            return _parse_reply(body, model=model, prices=self._prices)
+            return _parse_reply(
+                body,
+                model=model,
+                prices=self._prices,
+                extra_content_store=self._tool_call_extra_content,
+            )
 
         raise AdapterError("Model API retry loop exited unexpectedly")
 
