@@ -24,6 +24,9 @@ Never rely on memory of an earlier chat. The vault is your memory.
 9. Never push with force, never `git reset --hard`, never `--no-verify`.
 10. No secrets in code, logs or the vault.
 
+Override: rules 5 and 6 are soft. If a change is out of scope, tell me
+which file and why. If I reply "override", make the edit.
+
 ## Commands (skills)
 `/h-start` `/h-plan` `/h-build` `/h-verify` `/h-close` `/h-debug` `/h-rollback` `/h-teach`
 

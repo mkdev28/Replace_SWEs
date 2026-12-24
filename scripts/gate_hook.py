@@ -81,7 +81,7 @@ def decide(call: dict, payload: dict):
             return "deny", f"Plan for {mod['id']} changed after approval. It needs approval again."
         if vault.matches(rel, vault.allowed_paths(mod)):
             return "allow", ""
-    return "deny", f"{rel} is outside the scope of {', '.join(m['id'] for m in mine)}."
+    return "force_ask", f"{rel} is outside the scope of {', '.join(m['id'] for m in mine)}. Allow only to override."
 
 
 def main():
