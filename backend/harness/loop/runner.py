@@ -2,10 +2,12 @@ import json
 import time
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from backend.harness.context.trim import trim_output
 from backend.harness.loop.limits import check_limits, remaining_max_tokens
 from backend.harness.loop.state import LoopState
 from backend.harness.tools.dispatcher import Dispatcher
@@ -18,7 +20,74 @@ from backend.schemas.tool import Tool, ToolResult
 
 CheckRunner = Callable[[list[str], Sandbox | None], list[CheckResult]]
 
-NUDGE_MESSAGE = "Call a tool, or call finish."
+NUDGE_MESSAGE = (
+    "No tool call received. Respond with a structured tool call from the available tools. "
+    "Call `finish` to complete the task (plain text fallback is only accepted when "
+    "stop_reason is 'stop', at least one file changed, and all configured checks pass)."
+)
+
+_REJECTED_STOP_REASONS = frozenset(
+    {"tool_use_failed", "output_parse_failed", "failed_generation"}
+)
+
+
+def _is_rejected_reply(reply: ModelReply) -> bool:
+    """Return True when a ModelReply represents a provider-rejected generation."""
+    if reply.stop_reason in _REJECTED_STOP_REASONS:
+        return True
+    return (reply.text or "").lstrip().startswith("[rejected:")
+
+
+def _format_task_message(config: AgentConfig, inputs: BaseModel) -> str:
+    """Build a compact, deterministic task envelope sent once at step 0."""
+    data = inputs.model_dump()
+    if "instruction" in data:
+        task_id = data.get("task_id", "")
+        header = (
+            f"Task (id: {task_id}): {data['instruction']}"
+            if task_id
+            else f"Task: {data['instruction']}"
+        )
+    else:
+        header = f"Task: {json.dumps(data)}"
+    checks = ", ".join(config.checks) if config.checks else "none"
+    limits = config.limits
+    return (
+        f"{header}\n"
+        f"Checks on finish: {checks}\n"
+        f"Limits: max_steps={limits.max_steps}, token_cap={limits.token_cap}, "
+        f"wall_seconds={limits.wall_seconds}\n"
+        "Protocol: act using structured tool calls. `finish` is the normal and preferred "
+        "way to complete the task; plain text fallback is accepted only when "
+        "stop_reason=='stop', at least one file has changed, and all configured checks pass. "
+        "Provider-rejected responses and error messages never complete a run."
+    )
+
+
+_SECRET_KEY_PARTS = ("api_key", "token", "secret", "password", "authorization")
+_MAX_LOGGED_OUTPUT_CHARS = 100_000
+
+
+def _sanitize_tool_args(args: dict[str, Any]) -> dict[str, Any]:
+    sanitized: dict[str, Any] = {}
+    for key, value in args.items():
+        lower_key = str(key).lower()
+        if any(part in lower_key for part in _SECRET_KEY_PARTS):
+            sanitized[key] = "***"
+        elif isinstance(value, str):
+            sanitized[key] = trim_output(value, head_chars=200, tail_chars=200)
+        else:
+            sanitized[key] = value
+    return sanitized
+
+
+def _load_system_prompt(config: AgentConfig) -> str:
+    prompt_path = Path(config.prompt)
+    if prompt_path.is_file():
+        text = prompt_path.read_text(encoding="utf-8").strip()
+        if text:
+            return text
+    return f"Agent: {config.name}"
 
 
 def _emit(events: Any, kind: str, data: dict[str, Any]) -> None:
@@ -33,6 +102,8 @@ def _emit(events: Any, kind: str, data: dict[str, Any]) -> None:
 def _tool_schemas(tools: Any, allowed_names: list[str]) -> list[dict[str, Any]]:
     if isinstance(tools, ToolRegistry):
         return tools.openai_schemas(allowed_names)
+    if isinstance(tools, Dispatcher):
+        return tools._registry.openai_schemas(allowed_names)
     if isinstance(tools, dict):
         schemas: list[dict[str, Any]] = []
         for name in allowed_names:
@@ -84,13 +155,17 @@ def _request_approval(approvals: Any, call: ToolCall) -> ToolResult:
 
 
 def _blocked(state: LoopState, reason: str) -> RunResult:
+    full_reason = reason
+    if state.last_error and state.last_error not in reason:
+        trimmed_err = trim_output(state.last_error, head_chars=200, tail_chars=200)
+        full_reason = f"{reason} | last_error: {trimmed_err}"
     return RunResult(
         task_id=state.task_id,
         status="blocked",
         changed_files=list(state.changed_files),
         tokens_used=state.total_tokens,
         run_id=state.run_id,
-        reason=reason,
+        reason=full_reason,
     )
 
 
@@ -130,6 +205,14 @@ def _evaluate_finish(
             msg = f"finish output validation failed: {exc}"
             state.record_error(msg)
             state.messages.append({"role": "user", "content": msg})
+            _emit(
+                ctx.events,
+                "error",
+                {
+                    "stage": "finish_validation",
+                    "error": trim_output(msg, head_chars=400, tail_chars=400),
+                },
+            )
             return None
 
     checks: list[CheckResult] = []
@@ -142,6 +225,14 @@ def _evaluate_finish(
             msg = f"finish checks failed: {details}"
             state.record_error(msg)
             state.messages.append({"role": "user", "content": msg})
+            _emit(
+                ctx.events,
+                "error",
+                {
+                    "stage": "finish_checks",
+                    "error": trim_output(msg, head_chars=400, tail_chars=400),
+                },
+            )
             return None
 
     base_summary = str(call.args.get("summary", result.output)).strip()
@@ -167,8 +258,24 @@ def _handle_reply_tools(
     output_models: dict[str, type[BaseModel]] | None,
     no_progress_threshold: int,
 ) -> RunResult | None:
-    if reply.text:
-        state.messages.append({"role": "assistant", "content": reply.text})
+    if reply.text or reply.tool_calls:
+        assistant_msg: dict[str, Any] = {
+            "role": "assistant",
+            "content": reply.text,
+        }
+        if reply.tool_calls:
+            assistant_msg["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": json.dumps(tc.args),
+                    },
+                }
+                for tc in reply.tool_calls
+            ]
+        state.messages.append(assistant_msg)
 
     for call in reply.tool_calls:
         if call.id in state.seen_call_ids:
@@ -194,15 +301,43 @@ def _handle_reply_tools(
             except Exception as exc:  # noqa: BLE001 - fatal tool boundary
                 return _failed(state, f"Tool '{call.name}' crashed: {exc}")
 
+        if result.ok and call.name in {"write", "edit"}:
+            changed_path = call.args.get("path")
+            if isinstance(changed_path, str) and changed_path and changed_path not in state.changed_files:
+                state.changed_files.append(changed_path)
+
+        trimmed_output = trim_output(result.output)
         state.messages.append(
             {
                 "role": "tool",
                 "tool_call_id": call.id,
                 "name": call.name,
-                "content": result.output,
+                "content": trimmed_output,
             }
         )
-        _emit(ctx.events, "tool_result", {"call": call.name, "ok": result.ok})
+        tool_output_len = len(result.output)
+        if tool_output_len > _MAX_LOGGED_OUTPUT_CHARS:
+            logged_output = trim_output(
+                result.output,
+                head_chars=_MAX_LOGGED_OUTPUT_CHARS // 2,
+                tail_chars=_MAX_LOGGED_OUTPUT_CHARS // 2,
+            )
+            tool_event: dict[str, Any] = {
+                "call": call.name,
+                "ok": result.ok,
+                "args": _sanitize_tool_args(call.args),
+                "output": logged_output,
+                "output_length": tool_output_len,
+                "output_truncated": True,
+            }
+        else:
+            tool_event = {
+                "call": call.name,
+                "ok": result.ok,
+                "args": _sanitize_tool_args(call.args),
+                "output": result.output,
+            }
+        _emit(ctx.events, "tool_result", tool_event)
 
         if call.name == "finish":
             if result.ok:
@@ -216,6 +351,12 @@ def _handle_reply_tools(
                     output_models,
                 )
                 if done is not None:
+                    state.completed_by = "finish"
+                    _emit(
+                        ctx.events,
+                        "checkpoint",
+                        {"stage": "completion", "completed_by": "finish"},
+                    )
                     return done
             else:
                 state.failed_finishes += 1
@@ -250,6 +391,73 @@ def _handle_reply_tools(
     return None
 
 
+def _try_plain_text_finish(
+    reply: ModelReply,
+    config: AgentConfig,
+    ctx: RunContext,
+    state: LoopState,
+    check_runner: CheckRunner | None,
+    output_models: dict[str, type[BaseModel]] | None,
+) -> tuple[bool, RunResult | None]:
+    """Run finish policy and done checks for a valid plain-text fallback reply.
+
+    Allowed only when:
+    1. Reply is not provider-rejected / adapter error text.
+    2. stop_reason == "stop".
+    3. At least one file has changed.
+    4. All configured checks pass (with a check_runner).
+    """
+    if _is_rejected_reply(reply):
+        return False, None
+    if reply.stop_reason != "stop":
+        return False, None
+    trimmed = (reply.text or "").strip()
+    if not trimmed or not state.changed_files or not config.checks or check_runner is None:
+        return False, None
+
+    state.consecutive_nudges = 0
+    synthetic_call = ToolCall(
+        id=f"plain_finish_{state.steps}",
+        name="finish",
+        args={"summary": trimmed},
+    )
+    decision = ctx.policy.check(config.name, synthetic_call)
+    if decision.action == "deny":
+        reason = decision.reason or "Denied by policy."
+        state.failed_finishes += 1
+        state.record_error(f"finish: {reason}")
+        state.messages.append({"role": "assistant", "content": trimmed})
+        state.messages.append({"role": "user", "content": f"finish denied: {reason}"})
+        return True, None
+    if decision.action == "ask":
+        approval = _request_approval(ctx.approvals, synthetic_call)
+        if not approval.ok:
+            state.failed_finishes += 1
+            state.record_error(f"finish: {approval.output}")
+            state.messages.append({"role": "assistant", "content": trimmed})
+            state.messages.append({"role": "user", "content": f"finish denied: {approval.output}"})
+            return True, None
+
+    state.messages.append({"role": "assistant", "content": trimmed})
+    done = _evaluate_finish(
+        synthetic_call,
+        ToolResult(ok=True, output=trimmed),
+        config,
+        ctx,
+        state,
+        check_runner,
+        output_models,
+    )
+    if done is not None:
+        state.completed_by = "text_fallback"
+        _emit(
+            ctx.events,
+            "checkpoint",
+            {"stage": "completion", "completed_by": "text_fallback"},
+        )
+    return True, done
+
+
 def run_agent(
     config: AgentConfig,
     inputs: BaseModel,
@@ -272,13 +480,15 @@ def run_agent(
         task_id=task_id,
         started_at=clock(),
         messages=[
-            {"role": "system", "content": f"Agent: {config.name}"},
-            {"role": "user", "content": json.dumps(inputs.model_dump())},
+            {"role": "system", "content": _load_system_prompt(config)},
+            {"role": "user", "content": _format_task_message(config, inputs)},
         ],
     )
     schemas = _tool_schemas(ctx.tools, config.tools)
 
     while True:
+        if hasattr(ctx.model, "pop_paused_seconds"):
+            state.paused_seconds += float(ctx.model.pop_paused_seconds())
         stop_reason = check_limits(state, config.limits, clock())
         if stop_reason is not None:
             return _blocked(state, stop_reason)
@@ -305,11 +515,67 @@ def run_agent(
                 max_tokens=effective_max_tokens,
             )
         except Exception as exc:  # noqa: BLE001 - fatal model boundary
+            if hasattr(ctx.model, "pop_paused_seconds"):
+                state.paused_seconds += float(ctx.model.pop_paused_seconds())
             return _failed(state, f"Model call failed: {exc}")
+        if hasattr(ctx.model, "pop_paused_seconds"):
+            state.paused_seconds += float(ctx.model.pop_paused_seconds())
         state.record_usage(reply.usage)
-        _emit(ctx.events, "model_call", {"step": state.steps})
+        rejected = _is_rejected_reply(reply)
+        model_event: dict[str, Any] = {
+            "step": state.steps,
+            "model": config.model,
+            "input_tokens": reply.usage.input_tokens,
+            "output_tokens": reply.usage.output_tokens,
+            "cost_usd": reply.usage.cost_usd,
+        }
+        if rejected:
+            model_event["rejected"] = True
+        if reply.text:
+            model_event["text"] = trim_output(reply.text, head_chars=300, tail_chars=200)
+        if reply.stop_reason:
+            model_event["stop_reason"] = reply.stop_reason
+        if reply.tool_calls:
+            model_event["tool_calls"] = [
+                {
+                    "id": tc.id,
+                    "name": tc.name,
+                    "args": _sanitize_tool_args(tc.args),
+                }
+                for tc in reply.tool_calls
+            ]
+        _emit(ctx.events, "model_call", model_event)
+
+        if rejected:
+            reason = f"Provider rejected response ({reply.stop_reason or 'rejected'})"
+            _emit(
+                ctx.events,
+                "error",
+                {
+                    "stage": "provider_rejection",
+                    "stop_reason": reply.stop_reason,
+                    "error": trim_output(reply.text or reason, head_chars=400, tail_chars=400),
+                },
+            )
+            state.nudges += 1
+            state.consecutive_nudges += 1
+            state.record_error(reason)
+            state.messages.append({"role": "user", "content": NUDGE_MESSAGE})
+            continue
 
         if not reply.tool_calls:
+            handled, done_result = _try_plain_text_finish(
+                reply,
+                config,
+                ctx,
+                state,
+                check_runner,
+                output_models,
+            )
+            if handled:
+                if done_result is not None:
+                    return done_result
+                continue
             state.nudges += 1
             state.consecutive_nudges += 1
             if state.consecutive_nudges > 2:

@@ -36,7 +36,10 @@ class TaskInput(BaseModel):
 class CliFinishOutput(BaseModel):
     """Structured output accepted by FinishTool in CLI runs."""
 
-    summary: str = Field(min_length=1)
+    summary: str = Field(
+        min_length=1,
+        description="Concise summary of the changes made and the verification result observed.",
+    )
 
 
 class AllowAllPolicy:

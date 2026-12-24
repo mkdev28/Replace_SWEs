@@ -4,12 +4,71 @@ from backend.harness.tools.path_guard import resolve_workspace_path
 from backend.schemas.tool import ToolResult
 
 
+def check_python_syntax_warning(
+    rel_path: str,
+    new_text: str,
+    *,
+    prev_text: str | None = None,
+) -> str | None:
+    """Compile a .py file with compile(..., 'exec') (never exec/import) and warn if invalid."""
+    if not rel_path.endswith(".py"):
+        return None
+    try:
+        compile(new_text, rel_path, "exec")
+    except SyntaxError as exc:
+        err_type = type(exc).__name__
+        lineno = exc.lineno if exc.lineno is not None else "?"
+        lines = new_text.splitlines()
+        line_text = ""
+        if isinstance(exc.lineno, int) and 1 <= exc.lineno <= len(lines):
+            line_text = lines[exc.lineno - 1]
+        elif exc.text is not None:
+            line_text = exc.text.rstrip("\r\n")
+
+        already_broken = False
+        if prev_text is not None:
+            try:
+                compile(prev_text, rel_path, "exec")
+            except SyntaxError:
+                already_broken = True
+
+        status_phrase = (
+            "still does not parse (file already had a syntax error before this edit)"
+            if already_broken
+            else "no longer parses"
+        )
+        msg = f" ({exc.msg})" if exc.msg else ""
+        return (
+            f"WARNING: {rel_path} {status_phrase}: "
+            f"{err_type}{msg} at line {lineno}: {line_text!r}. "
+            "Fix this before running tests."
+        )
+    return None
+
+
 class EditInput(BaseModel):
     """Input arguments for the exact-text edit tool."""
 
     path: str = Field(min_length=1, description="Relative path to the file to edit.")
     old_text: str = Field(min_length=1, description="Exact text to replace (must match once).")
     new_text: str = Field(description="Replacement text.")
+
+
+def _format_edit_context(
+    updated: str,
+    start_offset: int,
+    new_text: str,
+    *,
+    context_lines: int = 2,
+) -> str:
+    lines = updated.splitlines()
+    if not lines:
+        return ""
+    start_line = updated[:start_offset].count("\n") + 1
+    end_line = start_line + new_text.count("\n")
+    win_start = max(1, start_line - context_lines)
+    win_end = min(len(lines), end_line + context_lines)
+    return "\n".join(f"{ln}: {lines[ln - 1]}" for ln in range(win_start, win_end + 1))
 
 
 class EditTool:
@@ -30,6 +89,14 @@ class EditTool:
             return ToolResult(ok=False, output=f"Path not found: '{args.path}'.")
         if target.is_dir():
             return ToolResult(ok=False, output=f"Path '{args.path}' is a directory.")
+        if args.old_text == args.new_text:
+            return ToolResult(
+                ok=False,
+                output=(
+                    f"No changes made to '{args.path}': "
+                    "old_text and new_text are identical."
+                ),
+            )
 
         content = target.read_bytes().decode("utf-8")
         count = content.count(args.old_text)
@@ -50,6 +117,12 @@ class EditTool:
                 ),
             )
 
+        start_offset = content.index(args.old_text)
         updated = content.replace(args.old_text, args.new_text, 1)
         target.write_bytes(updated.encode("utf-8"))
-        return ToolResult(ok=True, output=f"Updated '{args.path}'.")
+        snippet = _format_edit_context(updated, start_offset, args.new_text)
+        output = f"Updated '{args.path}'.\n{snippet}" if snippet else f"Updated '{args.path}'."
+        warning = check_python_syntax_warning(args.path, updated, prev_text=content)
+        if warning is not None:
+            output = f"{output}\n{warning}"
+        return ToolResult(ok=True, output=output)

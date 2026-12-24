@@ -8,8 +8,24 @@ from backend.schemas.tool import ToolResult
 class RunInput(BaseModel):
     """Input arguments for the run tool."""
 
-    cmd: list[str] = Field(min_length=1, description="Command and arguments to execute.")
-    timeout_s: int = Field(default=30, ge=1, le=300)
+    cmd: list[str] = Field(
+        min_length=1,
+        description=(
+            "Command argv list to execute directly without a shell wrapper "
+            '(e.g. ["pytest", "-q"] or ["python", "-m", "pytest", "-q"]). '
+            "Do not wrap commands in bash -lc / sh -c."
+        ),
+    )
+    timeout_s: int = Field(
+        default=30,
+        ge=1,
+        le=300,
+        description=(
+            "Command timeout in SECONDS (NOT milliseconds). "
+            "Valid integer range: 1 to 300; default: 30. "
+            "Examples: 30, 60, 120. Omit timeout_s to use the 30-second default."
+        ),
+    )
 
 
 def _format_exec_output(
@@ -36,7 +52,12 @@ class RunTool:
     """Execute a command inside the configured Sandbox with bounded output."""
 
     name = "run"
-    description = "Run a command in the workspace sandbox with a timeout."
+    description = (
+        "Run a command in the workspace sandbox with a timeout in SECONDS "
+        "(integer 1-300, default 30; NEVER milliseconds). "
+        'Omit timeout_s to use the default 30s, e.g. {"cmd": ["pytest", "-q"]} '
+        'or {"cmd": ["pytest", "-q"], "timeout_s": 60}.'
+    )
     input_model = RunInput
 
     def __init__(

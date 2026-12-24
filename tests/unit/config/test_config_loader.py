@@ -10,9 +10,9 @@ def test_load_repo_developer_config_and_prompt() -> None:
     loaded = load_agent_config(Path("configs/agents/developer.yaml"))
     assert loaded.config.name == "developer"
     assert loaded.primary_model.provider == "groq"
-    assert loaded.primary_model.model_id == "llama-3.1-8b-instant"
+    assert loaded.primary_model.model_id == "openai/gpt-oss-20b"
     assert loaded.escalate_model is not None
-    assert loaded.escalate_model.model_id == "llama-3.3-70b-versatile"
+    assert loaded.escalate_model.model_id == "openai/gpt-oss-120b"
     assert "Developer Agent" in loaded.prompt_text
 
 

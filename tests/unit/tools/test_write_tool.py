@@ -68,3 +68,86 @@ def test_write_refuses_outside_workspace_and_symlink_escape(
     assert res_link.ok is False
     assert "outside the workspace" in res_link.output
     assert outside.read_text(encoding="utf-8") == "untouched"
+
+
+def test_write_overwrites_existing_file_only_after_read_in_same_run(tmp_path: Path) -> None:
+    from backend.harness.tools import Dispatcher, ReadTool, ToolRegistry
+    from backend.schemas.model import ToolCall
+
+    target = tmp_path / "src" / "pricing.py"
+    target.parent.mkdir(parents=True)
+    target.write_text("return round(price - (price * percent / 100), 2)\n", encoding="utf-8")
+
+    registry = ToolRegistry()
+    registry.register(ReadTool())
+    registry.register(WriteTool())
+    dispatcher = Dispatcher(registry)
+
+    # Blocked before read in this run.
+    before = dispatcher.run(
+        ToolCall(
+            id="w1",
+            name="write",
+            args={"path": "src/pricing.py", "content": "    return 80.0\n"},
+        ),
+        str(tmp_path),
+    )
+    assert before.ok is False
+    assert "read it first" in before.output
+
+    # Allowed after reading the file in this run.
+    read_res = dispatcher.run(
+        ToolCall(id="r1", name="read", args={"path": "src/pricing.py"}),
+        str(tmp_path),
+    )
+    assert read_res.ok is True
+
+    after = dispatcher.run(
+        ToolCall(
+            id="w2",
+            name="write",
+            args={"path": "src/pricing.py", "content": "    return 80.0\n"},
+        ),
+        str(tmp_path),
+    )
+    assert after.ok is True
+    assert target.read_text(encoding="utf-8") == "    return 80.0\n"
+
+    # Protected paths (outside workspace / symlink escape) remain blocked even if recorded.
+    outside = tmp_path / "outside.py"
+    outside.write_text("secret\n", encoding="utf-8")
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    wt = WriteTool(read_files={outside})
+    trav = wt.run(WriteInput(path="../outside.py", content="pwn"), str(ws))
+    assert trav.ok is False
+    assert "outside the workspace" in trav.output
+    assert outside.read_text(encoding="utf-8") == "secret\n"
+
+
+def test_write_warns_on_invalid_python_and_skips_non_python(tmp_path: Path) -> None:
+    tool = WriteTool()
+    bad_py = tool.run(
+        WriteInput(path="broken.py", content="def f():\nreturn 1\n"),
+        str(tmp_path),
+    )
+    assert bad_py.ok is True
+    assert (tmp_path / "broken.py").read_text(encoding="utf-8") == "def f():\nreturn 1\n"
+    assert "WARNING: broken.py no longer parses:" in bad_py.output
+    assert "IndentationError" in bad_py.output
+    assert "line 2" in bad_py.output
+    assert "'return 1'" in bad_py.output
+
+    good_py = tool.run(
+        WriteInput(path="good.py", content="def f():\n    return 1\n"),
+        str(tmp_path),
+    )
+    assert good_py.ok is True
+    assert "WARNING:" not in good_py.output
+
+    non_py = tool.run(
+        WriteInput(path="notes.md", content="def broken(:\n"),
+        str(tmp_path),
+    )
+    assert non_py.ok is True
+    assert "WARNING:" not in non_py.output

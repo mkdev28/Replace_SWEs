@@ -1,6 +1,8 @@
 from pydantic import ValidationError
 
+from backend.harness.tools.path_guard import resolve_workspace_path
 from backend.harness.tools.registry import ToolRegistry
+from backend.harness.tools.write import WriteTool
 from backend.schemas.model import ToolCall
 from backend.schemas.tool import ToolResult
 
@@ -29,4 +31,19 @@ class Dispatcher:
                 output=f"Invalid arguments for '{call.name}': {exc}",
             )
 
-        return tool.run(parsed_args, workspace)
+        result = tool.run(parsed_args, workspace)
+        if result.ok and call.name == "read":
+            raw_path = getattr(parsed_args, "path", None)
+            if isinstance(raw_path, str):
+                try:
+                    target = resolve_workspace_path(workspace, raw_path)
+                except ValueError:
+                    target = None
+                if target is not None and target.is_file():
+                    try:
+                        write_tool = self._registry.get("write")
+                    except KeyError:
+                        write_tool = None
+                    if isinstance(write_tool, WriteTool):
+                        write_tool.record_read(target)
+        return result

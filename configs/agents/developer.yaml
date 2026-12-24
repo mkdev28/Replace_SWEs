@@ -11,6 +11,6 @@
     "wall_seconds": 900,
     "failed_finishes": 3
   },
-  "checks": ["build", "lint", "tests"],
-  "output_model": "RunResult"
+  "checks": ["pytest -q"],
+  "output_model": "CliFinishOutput"
 }

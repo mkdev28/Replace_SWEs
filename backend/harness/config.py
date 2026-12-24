@@ -17,6 +17,11 @@ class ModelSpec(BaseModel):
     provider: str = Field(min_length=1)
     model_id: str = Field(min_length=1)
     max_tokens: int = Field(gt=0, default=8192)
+    tokens_per_minute: int | None = Field(default=None, gt=0)
+    input_tokens_per_minute: int | None = Field(default=None, gt=0)
+    output_reserve_tokens: int = Field(default=256, ge=0)
+    trim_threshold_tokens: int | None = Field(default=None, gt=0)
+    keep_recent_tool_calls: int = Field(default=3, ge=0)
 
 
 class ModelsConfig(BaseModel):
