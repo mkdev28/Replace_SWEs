@@ -1,4 +1,4 @@
 # State: developer B
-- Current module: M16 (built on `mod/M16-git-workspace-and-approvals`; ready for `/h-verify M16` and human review)
-- Next action: run `/h-verify M16` (or `/h-close M16`), push branch, open PR
+- Current module: M16 (in `review` on `mod/M16-git-workspace-and-approvals`; `VERIFY PASSED`, symlink test passed in elevated PowerShell)
+- Next action: push branch, open PR for review, then run `python scripts/vault.py accept M16` after teammate review
 - Blocked on: nothing
