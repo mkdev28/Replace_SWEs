@@ -1,0 +1,11 @@
+{
+  "id": "feat-slugify-004",
+  "repo": "evals/repos/slugify-tool",
+  "instruction": "Implement slugify(text: str, separator: str = '-') -> str in src/slug.py: lowercase text, replace runs of non-alphanumeric ASCII characters with separator, and strip leading or trailing separators.",
+  "checks": ["pytest -q"],
+  "hidden_checks": ["pytest -q tests_hidden"],
+  "limits": {
+    "max_steps": 25,
+    "token_cap": 150000
+  }
+}

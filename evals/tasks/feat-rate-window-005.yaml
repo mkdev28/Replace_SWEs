@@ -1,0 +1,11 @@
+{
+  "id": "feat-rate-window-005",
+  "repo": "evals/repos/rate-window",
+  "instruction": "Implement SlidingWindowLimiter.allow(timestamp: float) -> bool in src/limiter.py: prune timestamps at or before (timestamp - window_s), allow if fewer than max_requests remain in the window, and record timestamp when allowed.",
+  "checks": ["pytest -q"],
+  "hidden_checks": ["pytest -q tests_hidden"],
+  "limits": {
+    "max_steps": 25,
+    "token_cap": 150000
+  }
+}
