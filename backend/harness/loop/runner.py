@@ -817,13 +817,22 @@ def run_agent(
             state.paused_seconds += float(ctx.model.pop_paused_seconds())
         state.record_usage(reply.usage)
         rejected = _is_rejected_reply(reply)
+        reply_payload = reply.model_dump(mode="json")
+        if reply_payload.get("tool_calls"):
+            reply_payload["tool_calls"] = [
+                {
+                    **tc_dict,
+                    "args": _sanitize_tool_args(tc_dict.get("args") or {}),
+                }
+                for tc_dict in reply_payload["tool_calls"]
+            ]
         model_event: dict[str, Any] = {
             "step": state.steps,
             "model": config.model,
             "input_tokens": reply.usage.input_tokens,
             "output_tokens": reply.usage.output_tokens,
             "cost_usd": reply.usage.cost_usd,
-            "reply": reply.model_dump(mode="json"),
+            "reply": reply_payload,
         }
         if rejected:
             model_event["rejected"] = True
