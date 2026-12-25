@@ -1,4 +1,4 @@
 # State: developer C
-- Current module: M20 (in review; PR ready to push on `mod/M20-event-log-state-machine`)
-- Next action: Push `mod/M20-event-log-state-machine`, get teammate review, run `python scripts/vault.py accept M20`, then `/h-plan M21`
+- Current module: M18 (in review; PR ready to push on `mod/M18-security-tests-m14`)
+- Next action: Push `mod/M18-security-tests-m14`, get teammate review, run `python scripts/vault.py accept M18`, then `/h-plan M21`
 - Blocked on: nothing
