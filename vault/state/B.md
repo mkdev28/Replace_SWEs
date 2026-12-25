@@ -1,4 +1,4 @@
 # State: developer B
-- Current module: M13 (merged to `main` via PR #24 at `b018a8e`; awaiting human `vault.py accept M13`)
-- Next action: run `python scripts/vault.py accept M13` (and `/h-verify M13` / `/h-close M13` if desired), then move to next module (`M16` or `M18`)
+- Current module: M16 (in `review` on `mod/M16-git-workspace-and-approvals`; `VERIFY PASSED`, symlink test passed in elevated PowerShell)
+- Next action: push branch, open PR for review, then run `python scripts/vault.py accept M16` after teammate review
 - Blocked on: nothing
