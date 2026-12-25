@@ -184,6 +184,16 @@ def _finalize_result(
     project_id: str,
 ) -> RunResult:
     if git_workspace is None:
+        if result.status == "done":
+            _emit(
+                ctx.events,
+                "done",
+                {
+                    "step": state.steps,
+                    "status": "completed",
+                    "completed_by": state.completed_by,
+                },
+            )
         return result
     try:
         tampered = git_workspace.touched_protected_paths(protected_paths)
@@ -245,6 +255,15 @@ def _finalize_result(
                 "changed_files": git_changed,
                 "project_id": project_id,
                 "step": state.steps,
+            },
+        )
+        _emit(
+            ctx.events,
+            "done",
+            {
+                "step": state.steps,
+                "status": "completed",
+                "completed_by": state.completed_by,
             },
         )
     return updated
@@ -422,10 +441,40 @@ def _handle_reply_tools(
             continue
         state.seen_call_ids.add(call.id)
 
+        _emit(
+            ctx.events,
+            "tool_call",
+            {
+                "step": state.steps,
+                "id": call.id,
+                "name": call.name,
+                "args": _sanitize_tool_args(call.args),
+            },
+        )
         decision = ctx.policy.check(config.name, call)
         if decision.action == "deny":
+            _emit(
+                ctx.events,
+                "permission_decided",
+                {
+                    "step": state.steps,
+                    "call": call.name,
+                    "decision": "deny",
+                    "approved": False,
+                    "reason": decision.reason,
+                },
+            )
             result = ToolResult(ok=False, output=decision.reason or "Denied by policy.")
         elif decision.action == "ask":
+            _emit(
+                ctx.events,
+                "permission_asked",
+                {
+                    "step": state.steps,
+                    "call": call.name,
+                    "reason": decision.reason,
+                },
+            )
             try:
                 result = _request_approval(
                     ctx.approvals,
@@ -438,6 +487,16 @@ def _handle_reply_tools(
                 )
             except ApprovalPending as exc:
                 return _blocked(state, f"waiting_for_approval: {exc.request.request_id}")
+            _emit(
+                ctx.events,
+                "permission_decided",
+                {
+                    "step": state.steps,
+                    "call": call.name,
+                    "decision": "allow" if result.ok else "deny",
+                    "approved": result.ok,
+                },
+            )
         else:
             try:
                 result = _execute_tool(ctx.tools, call, workspace)
@@ -677,12 +736,27 @@ def run_agent(
                 )
 
     schemas = _tool_schemas(ctx.tools, config.tools)
+    _emit(
+        ctx.events,
+        "session_started",
+        {
+            "step": 0,
+            "agent": config.name,
+            "model": config.model,
+            "run_id": resolved_run_id,
+        },
+    )
 
     while True:
         if hasattr(ctx.model, "pop_paused_seconds"):
             state.paused_seconds += float(ctx.model.pop_paused_seconds())
         stop_reason = check_limits(state, config.limits, clock())
         if stop_reason is not None:
+            _emit(
+                ctx.events,
+                "limit",
+                {"step": state.steps, "reason": stop_reason},
+            )
             return _finalize_result(
                 _blocked(state, stop_reason),
                 state,
@@ -699,11 +773,19 @@ def run_agent(
             min_call_tokens=min_call_tokens,
         )
         if effective_max_tokens is None:
+            limit_reason = (
+                f"token_cap budget too small for a useful call "
+                f"({config.limits.token_cap - state.total_tokens} remaining)"
+            )
+            _emit(
+                ctx.events,
+                "limit",
+                {"step": state.steps, "reason": limit_reason},
+            )
             return _finalize_result(
                 _blocked(
                     state,
-                    f"token_cap budget too small for a useful call "
-                    f"({config.limits.token_cap - state.total_tokens} remaining)",
+                    limit_reason,
                 ),
                 state,
                 ctx,
@@ -735,12 +817,22 @@ def run_agent(
             state.paused_seconds += float(ctx.model.pop_paused_seconds())
         state.record_usage(reply.usage)
         rejected = _is_rejected_reply(reply)
+        reply_payload = reply.model_dump(mode="json")
+        if reply_payload.get("tool_calls"):
+            reply_payload["tool_calls"] = [
+                {
+                    **tc_dict,
+                    "args": _sanitize_tool_args(tc_dict.get("args") or {}),
+                }
+                for tc_dict in reply_payload["tool_calls"]
+            ]
         model_event: dict[str, Any] = {
             "step": state.steps,
             "model": config.model,
             "input_tokens": reply.usage.input_tokens,
             "output_tokens": reply.usage.output_tokens,
             "cost_usd": reply.usage.cost_usd,
+            "reply": reply_payload,
         }
         if rejected:
             model_event["rejected"] = True
