@@ -1,4 +1,4 @@
 # State: developer A
-- Current module: M15 (ready for review)
-- Next action: Build `harness-sandbox:latest` and run integration test locally, push `mod/M15-docker-sandbox`, open PR, `/h-teach M15`, get B's review, then `python scripts/vault.py accept M15`.
-- Blocked on: M17 (next A module) depends on B's M16 (Git workspace and approvals).
+- Current module: M17 (ready for review)
+- Next action: Push `mod/M17-security-tests`, open PR, `/h-teach M17`, get B's review, then `python scripts/vault.py accept M17`.
+- Blocked on: M22 (next A module) depends on B's M20 (Event log and run state machine).
