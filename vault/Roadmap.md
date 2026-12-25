@@ -29,6 +29,12 @@ One round per layer; each of you takes a slice of every round.
 | [[M15]] Docker sandbox and network design (4d) | [[M16]] Git workspace and approvals (4d) | [[M14]] Policy engine and Developer policy (3d) |
 | [[M17]] Security tests for M16 (2d) | [[M18]] Security tests for M14 (2d) | [[M19]] Security tests for M15 (2d) |
 
+## Round 3b: OpenHands
+
+| A | B | C |
+|---|---|---|
+| [[M47]] Install and trial (2d) | [[M48]] Our tools as OpenHands tools (3d) | [[M49]] run_agent switch, logs, limits (3d) |
+
 ## Round 4: Memory
 
 | A | B | C |
