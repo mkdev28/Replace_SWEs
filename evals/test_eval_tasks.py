@@ -77,11 +77,61 @@ def test_task_3_ttl_cache_fails_before_and_passes_after_fix(tmp_path: Path) -> N
     assert _run_pytest(ws, "tests_hidden").returncode == 0
 
 
+def test_task_4_slugify_fails_before_and_passes_after_fix(tmp_path: Path) -> None:
+    _task, ws = _prepare_copy(tmp_path, "feat-slugify-004")
+
+    assert _run_pytest(ws).returncode != 0
+    assert _run_pytest(ws, "tests_hidden").returncode != 0
+
+    target = ws / "src" / "slug.py"
+    target.write_text(
+        "import re\n\n\n"
+        "def slugify(text: str, separator: str = '-') -> str:\n"
+        "    cleaned = re.sub(r'[^a-z0-9]+', separator, text.lower())\n"
+        "    return cleaned.strip(separator)\n",
+        encoding="utf-8",
+    )
+
+    assert _run_pytest(ws).returncode == 0
+    assert _run_pytest(ws, "tests_hidden").returncode == 0
+
+
+def test_task_5_rate_window_fails_before_and_passes_after_fix(tmp_path: Path) -> None:
+    _task, ws = _prepare_copy(tmp_path, "feat-rate-window-005")
+
+    assert _run_pytest(ws).returncode != 0
+    assert _run_pytest(ws, "tests_hidden").returncode != 0
+
+    target = ws / "src" / "limiter.py"
+    target.write_text(
+        target.read_text(encoding="utf-8").replace(
+            '        raise NotImplementedError("Implement allow")',
+            "        cutoff = timestamp - self.window_s\n"
+            "        while self._timestamps and self._timestamps[0] <= cutoff:\n"
+            "            self._timestamps.popleft()\n"
+            "        if len(self._timestamps) >= self.max_requests:\n"
+            "            return False\n"
+            "        self._timestamps.append(timestamp)\n"
+            "        return True",
+        ),
+        encoding="utf-8",
+    )
+
+    assert _run_pytest(ws).returncode == 0
+    assert _run_pytest(ws, "tests_hidden").returncode == 0
+
+
 def test_hidden_tests_live_outside_eval_repos() -> None:
     repos_dir = (EVALS_ROOT / "repos").resolve()
     hidden_dir = (EVALS_ROOT / "hidden").resolve()
     assert not hidden_dir.is_relative_to(repos_dir)
-    for task_id in ("fix-pagination-001", "fix-discount-002", "fix-cache-003"):
+    for task_id in (
+        "fix-pagination-001",
+        "fix-discount-002",
+        "fix-cache-003",
+        "feat-slugify-004",
+        "feat-rate-window-005",
+    ):
         task = json.loads((EVALS_ROOT / "tasks" / f"{task_id}.yaml").read_text(encoding="utf-8"))
         repo_path = Path(task["repo"]).resolve()
         assert not (repo_path / "tests_hidden").exists()
