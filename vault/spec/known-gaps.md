@@ -25,6 +25,7 @@ Resolved by `addendum.md`: missing contracts, H14, blocked write/search/finish, 
 | 9 | State table has no `retrying -> suspended`. | Add it. | [[M20]] |
 | 10 | Replay needs the full model reply in each event. | Store it. | [[M20]] [[M22]] |
 | 11 | H14 H2 gives no actual Python version or package manager. | Python 3.12, pip with venv. | [[M01]] |
+| 12 | M47 asks whether OpenHands installs and runs on Windows, but current devbox and CI are Linux-only. | Defer Windows testing for now (Linux-only for M47–M49; revisit if Windows support is required later). | [[M47]] |
 
 ## Not covered by M01 to M36
 QA, Reviewer and DevOps agents, the domain pack, the web UI, deploy and change requests (Part 1, section 12). Plan these after the pipeline works.
