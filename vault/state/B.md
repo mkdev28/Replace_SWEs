@@ -1,5 +1,5 @@
 # State: developer B
-- Current module: M48 (`approved`, building on `mod/M48-our-tools-as-openhands-tools`)
-- Last completed: Step 2 (`tests/unit/oh/test_oh_tools.py` — `9 passed`, `ruff` clean)
-- Next action: Step 3 (build `harness-sandbox:latest`, add real Docker security tests in `tests/security/test_m48_oh_tools_security.py`, run `RUN_DOCKER_SECURITY=1` + full suite)
+- Current module: M48 (`approved`, all 3 build steps complete on `mod/M48-our-tools-as-openhands-tools`)
+- Last completed: Step 3 (`RUN_DOCKER_SECURITY=1 pytest tests/unit tests/security` -> `294 passed`, `ruff` clean; pre-existing `tests/integration/test_docker_sandbox_integration.py` fails on `USER 10001:10001` `tmp_path` write)
+- Next action: Run `/h-verify M48` (and `/h-close M48` if ready)
 - Blocked on: nothing
