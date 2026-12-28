@@ -188,10 +188,14 @@ def _run_conversation(
                 raise RuntimeError(
                     f"Missing {env_var} in environment/.env for model {model_alias!r}."
                 )
+            cap_overrides: dict[str, bool | str] = {}
+            if spec.provider == "groq":
+                cap_overrides["supports_prompt_cache_key"] = False
             llm = LLM(
                 model=_litellm_model_name(spec),
                 api_key=api_key,
                 max_output_tokens=spec.max_tokens,
+                capability_overrides=cap_overrides,
             )
 
         agent = Agent(
