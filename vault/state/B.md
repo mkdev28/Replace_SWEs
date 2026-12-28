@@ -1,5 +1,5 @@
 # State: developer B
-- Current module: M47 (`approved`, all 4 build steps complete on `mod/M47-openhands-install-and-trial`)
-- Last completed: Step 4 (`vault/decisions/ADR-B08-openhands-trial.md`, `ruff` clean, `309 passed, 3 skipped`)
-- Next action: Run `/h-verify M47` (and `/h-close M47` when ready for review)
-- Blocked on: nothing
+- Current module: M47 (`review`, on `mod/M47-openhands-install-and-trial`)
+- Last completed: `/h-verify M47` (`VERIFY PASSED`: `ruff` clean, `309 passed, 3 skipped`) and `/h-close M47`
+- Next action: Open PR for `mod/M47-openhands-install-and-trial`, accept `M47` after review, then `/h-plan M48`
+- Blocked on: review & acceptance of `M47`
