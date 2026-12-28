@@ -11,3 +11,4 @@ Applies to M47, M48 and M49, and to any later module that touches the loop.
 5. Never give the agent OpenHands' own terminal, file editor, MCP servers or a Docker workspace. It gets our tools only.
 6. Model names and prices come from `configs/`. API keys come from environment variables and never reach the sandbox.
 7. Automated tests never call a real model. Use the SDK's `openhands.sdk.testing.TestLLM` for scripted replies.
+8. Workspace and HOME isolation: never pass the real workspace to OpenHands' `Conversation`—pass a fresh empty temp folder outside any git repo. Set `HOME` and `USERPROFILE` to another empty temp folder before importing `openhands` (our tools stay bound to the real workspace).
