@@ -1,5 +1,5 @@
 # State: developer B
-- Current module: M48 (`planned`, on `mod/M48-our-tools-as-openhands-tools`)
-- Last completed: `M47` (`done`, PR #39 + PR #40 merged into `main`)
-- Next action: Approve `vault/plans/M48.md`, then run `/h-build M48`
-- Blocked on: approval of `vault/plans/M48.md`
+- Current module: M48 (`approved`, building on `mod/M48-our-tools-as-openhands-tools`)
+- Last completed: Step 1 (`backend/harness/oh/tools.py` implemented, `ruff` clean, 1:1 schema parity verified for all 6 tools)
+- Next action: Step 2 (write unit tests in `tests/unit/oh/test_oh_tools.py`)
+- Blocked on: nothing
