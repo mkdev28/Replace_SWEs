@@ -1,5 +1,5 @@
 # State: developer B
-- Current module: M47 (`review`, on `mod/M47-openhands-install-and-trial`)
-- Last completed: `/h-verify M47` (`VERIFY PASSED`: `ruff` clean, `309 passed, 3 skipped`) and `/h-close M47`
-- Next action: Open PR for `mod/M47-openhands-install-and-trial`, accept `M47` after review, then `/h-plan M48`
-- Blocked on: review & acceptance of `M47`
+- Current module: M48 (`planned`, on `mod/M48-our-tools-as-openhands-tools`)
+- Last completed: `M47` (`done`, PR #39 + PR #40 merged into `main`)
+- Next action: Approve `vault/plans/M48.md`, then run `/h-build M48`
+- Blocked on: approval of `vault/plans/M48.md`
