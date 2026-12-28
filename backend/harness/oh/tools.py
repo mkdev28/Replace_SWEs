@@ -202,7 +202,10 @@ def adapt_tool(
                     is_error=True,
                 )
 
-            args = action.model_dump()
+            raw_args = action.model_dump()
+            args = {
+                k: v for k, v in raw_args.items() if k in tool.input_model.model_fields
+            }
             safe_args = scrub_args(args)
             call_id = f"{tool.name}_{uuid.uuid4().hex[:12]}"
             call = ToolCall(id=call_id, name=tool.name, args=args)
