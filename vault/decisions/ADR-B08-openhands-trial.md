@@ -49,6 +49,7 @@ Proceed with **Go** for `M48` (`openhands-sdk==1.73.1`), under the strict worksp
 - All `Event` subclasses in `openhands.sdk.event`:
   `ACPToolCallEvent`, `ActionEvent`, `AgentErrorEvent`, `Condensation`, `CondensationRequest`, `CondensationSummaryEvent`, `ConversationStateUpdateEvent`, `Event`, `HookExecutionEvent`, `InterruptEvent`, `LLMCompletionLogEvent`, `LLMConvertibleEvent`, `MessageEditEvent`, `MessageEvent`, `ObservationBaseEvent`, `ObservationEvent`, `PauseEvent`, `ReactionEvent`, `SecurityAnalysisEvent`, `StreamingDeltaEvent`, `SystemPromptEvent`, `TokenEvent`, `UserRejectObservation`.
 
-## Provider Note (Groq)
-- `openhands-sdk==1.73.1` sends `prompt_cache_key` by default for `groq/openai/gpt-oss-20b`, which Groq rejects (`GroqException - property 'prompt_cache_key' is unsupported`).
-- Passing `capability_overrides={"supports_prompt_cache_key": False}` on `LLM(...)` resolved this cleanly. Live `cheap-coder` run succeeded (`cost_usd=0.00169214`, `prompt_tokens=10806`, `completion_tokens=394`).
+## Provider Notes (Groq & NVIDIA)
+- **Groq (`cheap-coder`, `groq/openai/gpt-oss-20b`):** `openhands-sdk==1.73.1` sends `prompt_cache_key` by default, which Groq rejects (`GroqException - property 'prompt_cache_key' is unsupported`). Passing `capability_overrides={"supports_prompt_cache_key": False}` on `LLM(...)` resolved this cleanly. Live `cheap-coder` run succeeded (`cost_usd=0.00169214`, `prompt_tokens=10806`, `completion_tokens=394`).
+- **NVIDIA (`nvidia-test`, `nvidia_nim/nvidia/nemotron-3.5-super-vl-120b-a12b`):** Ran cleanly out of the box with `NVIDIA_API_KEY` (`final_answer="M47 sample file text: OpenHands trial verified."`, `visible_tools=["read_sample"]`, `prompt_tokens=7820`, `completion_tokens=130`, `cost_usd=0.0` reported by LiteLLM).
+
