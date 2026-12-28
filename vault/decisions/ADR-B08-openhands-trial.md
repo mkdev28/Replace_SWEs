@@ -1,6 +1,6 @@
 # ADR-B08: OpenHands SDK Install, Isolation, and Behavioral Trial (M47)
 
-- **Status:** Accepted (Go for M48)
+- **Status:** Proposed (Go for M48; pending human approval)
 - **Date:** 2026-12-28
 - **Owner:** Developer B
 - **Module:** `M47`
