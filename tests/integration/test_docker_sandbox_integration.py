@@ -36,6 +36,7 @@ def _docker_ready() -> bool:
     reason="Docker daemon or harness-sandbox:latest image not available",
 )
 def test_python_cannot_modify_protected_test_or_use_network(tmp_path: Path) -> None:
+    tmp_path.chmod(0o777)
     protected = tmp_path / "tests" / "protected"
     protected.mkdir(parents=True)
     locked_file = protected / "test_locked.py"
