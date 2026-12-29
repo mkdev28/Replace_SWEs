@@ -8,6 +8,7 @@ class Limits(BaseModel):
     token_cap: int = Field(default=200_000, gt=0)
     wall_seconds: int = Field(default=900, gt=0)
     failed_finishes: int = Field(default=3, ge=1)
+    cost_cap_usd: float | None = Field(default=None, gt=0)
 
 
 class AgentConfig(BaseModel):
