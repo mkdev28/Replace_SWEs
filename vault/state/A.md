@@ -1,5 +1,4 @@
 # State: developer A
-- Current module: M23 (ready for review)
-- Last done: M17 (accepted and merged in 9aecd04)
-- Next action: Commit `M23` changes on `mod/M23-eval-runner-report`, push, open PR, `/h-teach M23`, get review, then `python scripts/vault.py accept M23`.
-- Next module: M22 (Recorded adapter and replay) — check if M20 is merged on `main` first.
+- Current module: M22 (Recorded adapter and replay) — step 1 committed, building step 2
+- Last done: M23 (done)
+- Next action: Implement `backend/harness/replay.py` and `tests/replay/test_replay_run.py`, then `/h-verify M22`.
