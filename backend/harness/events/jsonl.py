@@ -70,15 +70,18 @@ class JsonlEventLogger:
 
 
 def read_events(path: Path | str) -> list[Event]:
-    """Read and validate all Event records from a JSON Lines file."""
+    """Read and validate Event records from JSONL, tolerating a truncated last line."""
     target = Path(path)
     if not target.exists():
         return []
+    lines = [line.strip() for line in target.read_text(encoding="utf-8").splitlines() if line.strip()]
     events: list[Event] = []
-    with target.open("r", encoding="utf-8") as fh:
-        for raw_line in fh:
-            line = raw_line.strip()
-            if not line:
-                continue
+    last_idx = len(lines) - 1
+    for idx, line in enumerate(lines):
+        try:
             events.append(Event.model_validate_json(line))
+        except ValueError:
+            if idx == last_idx:
+                break
+            raise
     return events

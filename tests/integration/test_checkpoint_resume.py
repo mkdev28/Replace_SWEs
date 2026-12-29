@@ -268,3 +268,52 @@ def test_resume_rejects_empty_or_terminal_log(tmp_path: Path) -> None:
     logger.emit("done", {"step": 1, "status": "completed"})
     with pytest.raises(ResumeError, match="terminal state"):
         resume_run(log_path, cfg, _TaskInput(), ctx)
+
+
+def test_git_workspace_reopen_preserves_base_commit(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    wt_dir = tmp_path / "wt"
+
+    ws1 = GitWorkspace.create(repo, "run_reopen_1", worktree_dir=wt_dir)
+    orig_base = ws1.base_commit
+    (ws1.worktree_path / "app.py").write_text("x = 2\n", encoding="utf-8")
+    ws1.commit("step 1")
+
+    ws2 = GitWorkspace.reopen(
+        repo,
+        "run_reopen_1",
+        worktree_dir=wt_dir,
+        base_commit=orig_base,
+    )
+    try:
+        assert ws2.base_commit == orig_base
+        assert ws2.branch == ws1.branch
+        assert ws2.diff().changed_files == ["app.py"]
+    finally:
+        ws2.cleanup(force=True)
+
+
+def test_read_events_tolerates_truncated_last_line_only(tmp_path: Path) -> None:
+    log_path = tmp_path / "events.jsonl"
+    logger = JsonlEventLogger(log_path, run_id="r_trunc")
+    logger.emit("session_started", {"step": 0})
+    logger.emit("model_call", {"step": 1})
+
+    # Append a half-written JSON line as if crashed mid-flush
+    with log_path.open("a", encoding="utf-8") as fh:
+        fh.write('{"run_id":"r_trunc","step":1,"ts":"2026')
+
+    events = read_events(log_path)
+    assert len(events) == 2
+    assert events[-1].kind == EventKind.MODEL_CALL
+
+    # Mid-file corruption must still raise
+    bad_path = tmp_path / "corrupt.jsonl"
+    bad_path.write_text(
+        '{"corrupt": true}\n' + log_path.read_text(encoding="utf-8").splitlines()[0] + "\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError):
+        read_events(bad_path)
