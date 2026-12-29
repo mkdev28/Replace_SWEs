@@ -157,19 +157,19 @@ def test_cli_main_fake_runs_all_five_tasks_and_writes_reports(tmp_path: Path) ->
 
     assert exit_code == 0
     stdout_text = buf.getvalue()
-    assert "pass_rate=5/5 (100.0%)" in stdout_text
+    assert "pass_rate=7/7 (100.0%)" in stdout_text
     assert "feat-slugify-004" in stdout_text
     assert "feat-rate-window-005" in stdout_text
 
     parsed = EvalReport.model_validate(json.loads(json_out.read_text(encoding="utf-8")))
-    assert parsed.passed_count == 5
-    assert parsed.total_count == 5
-    assert parsed.total_steps == 20
+    assert parsed.passed_count == 7
+    assert parsed.total_count == 7
+    assert parsed.total_steps == 28
     assert parsed.total_tokens > 0
     assert parsed.total_cost_usd >= 0.0
 
     md_text = md_out.read_text(encoding="utf-8")
-    assert "**Pass rate:** 5/5 (100.0%)" in md_text
+    assert "**Pass rate:** 7/7 (100.0%)" in md_text
 
 
 def test_run_eval_suite_returns_nonzero_when_task_fails(tmp_path: Path) -> None:

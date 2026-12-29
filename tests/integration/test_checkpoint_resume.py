@@ -616,3 +616,80 @@ def test_resume_without_checkpoint_restores_to_base_commit(tmp_path: Path) -> No
         assert not (ws2.worktree_path / "untracked.py").exists()
     finally:
         ws2.cleanup(force=True)
+
+
+def test_resume_uses_last_step_checkpoint_ignoring_compact_and_resume(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    wt_dir = tmp_path / "worktrees"
+    log_path = tmp_path / "run.jsonl"
+    _init_git_repo(repo)
+
+    ws1 = GitWorkspace.create(repo, "run_cp_filter", worktree_dir=wt_dir)
+    orig_base = ws1.base_commit
+    (ws1.worktree_path / "app.py").write_text("x = 42\n", encoding="utf-8")
+    step_commit = ws1.commit("step 1")
+
+    logger = JsonlEventLogger(log_path, run_id="run_cp_filter", project_id="proj")
+    logger.emit("session_started", {"task_id": "t1"})
+    logger.emit(
+        "model_call",
+        {"step": 1, "input_tokens": 10, "output_tokens": 5, "cost_usd": 0.0},
+    )
+    logger.emit(
+        "checkpoint",
+        {
+            "stage": "step_checkpoint",
+            "step": 1,
+            "commit": step_commit,
+            "changed_files": ["app.py"],
+            "loop_state": {"steps": 1, "total_tokens": 15, "elapsed_s": 1.0},
+        },
+    )
+    # Later compact & resume checkpoints lack commit/changed_files and must be ignored.
+    logger.emit("checkpoint", {"stage": "compact", "step": 1, "before_tokens": 100})
+    logger.emit("checkpoint", {"stage": "resume", "step": 1, "from_step": 1})
+    logger.emit("limit", {"reason": "wall_seconds", "step": 1})
+
+    ws2 = GitWorkspace.reopen(repo, "run_cp_filter", worktree_dir=wt_dir, base_commit=orig_base)
+    try:
+        cfg = AgentConfig(
+            name="developer",
+            model="fake",
+            prompt="Be helpful.",
+            tools=["write", "finish"],
+            permissions="policies/developer.yaml",
+            limits=Limits(max_steps=5, token_cap=10_000, wall_seconds=60),
+            checks=[],
+            output_model="FinishOutput",
+        )
+        res = resume_run(
+            log_path,
+            cfg,
+            _TaskInput(),
+            _make_context(
+                FakeModelAdapter(
+                    [
+                        ModelReply(
+                            text="Done",
+                            tool_calls=[
+                                ToolCall(id="f_cp", name="finish", args={"summary": "ok"})
+                            ],
+                            usage=Usage(input_tokens=5, output_tokens=2),
+                            stop_reason="tool_use",
+                        )
+                    ]
+                ),
+                logger,
+                {(ws2.worktree_path / "app.py").resolve()},
+            ),
+            workspace=str(ws2.worktree_path),
+            git_workspace=ws2,
+            output_models={"FinishOutput": _FinishOutput},
+            project_id="proj",
+        )
+        assert res.status == "done"
+        assert (ws2.worktree_path / "app.py").read_text(encoding="utf-8") == "x = 42\n"
+        assert "app.py" in res.changed_files
+    finally:
+        ws2.cleanup(force=True)

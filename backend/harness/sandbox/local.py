@@ -17,12 +17,18 @@ def _coerce_text(value: str | bytes | None) -> str:
     return value
 
 
+class SandboxCrashedError(RuntimeError):
+    """Raised when a sandbox work directory or container is missing or crashed."""
+
+
 class LocalSandbox:
     """Executes commands in a temporary copy of the workspace with timeouts."""
 
     def __init__(self) -> None:
         self._temp_dir: Path | None = None
         self._work_dir: Path | None = None
+        self._workspace: str | None = None
+        self._image: str = "local"
 
     @property
     def work_dir(self) -> Path | None:
@@ -44,11 +50,21 @@ class LocalSandbox:
         )
         self._temp_dir = temp_root
         self._work_dir = dest
+        self._workspace = workspace
+        self._image = image
+
+    def restart(self) -> None:
+        """Restart the sandbox using the previously started workspace and image."""
+        if self._workspace is None:
+            raise RuntimeError("Sandbox was never started; cannot restart.")
+        self.start(self._workspace, self._image)
 
     def exec(self, cmd: list[str], timeout_s: int) -> ExecResult:
         """Run `cmd` inside the temporary workspace copy with `timeout_s`."""
         if self._work_dir is None:
             raise RuntimeError("Sandbox is not started; call start() first.")
+        if not self._work_dir.exists():
+            raise SandboxCrashedError(f"Sandbox work_dir missing: {self._work_dir}")
         if not cmd:
             raise ValueError("cmd must not be empty")
         if timeout_s <= 0:

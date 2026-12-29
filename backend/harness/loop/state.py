@@ -24,9 +24,12 @@ class LoopState:
     changed_files: list[str] = field(default_factory=list)
     completed_by: str = "none"
     paused_seconds: float = 0.0
+    total_cost_usd: float = 0.0
+    budget_warned: bool = False
 
     def record_usage(self, usage: Usage) -> None:
         self.total_tokens += usage.input_tokens + usage.output_tokens
+        self.total_cost_usd += usage.cost_usd
 
     def record_error(self, error: str) -> None:
         normalized = error.strip()

@@ -46,6 +46,27 @@ class MalformedToolCallError(AdapterError):
     """Raised when a model returns unparseable tool call arguments."""
 
 
+class ServerError(AdapterError):
+    """Raised when HTTP 5xx, timeout, or network retries are exhausted."""
+
+
+class ContextTooLongError(AdapterError):
+    """Raised when the provider rejects a request for exceeding context length."""
+
+
+_CONTEXT_TOO_LONG_RE = re.compile(
+    r"(context[_ ]length[_ ]exceeded|maximum context length|prompt is too long|"
+    r"too many tokens|context window|reduce the length of the messages|"
+    r"input is too long|request too large)",
+    re.IGNORECASE,
+)
+
+
+def is_context_too_long_error(status: int, body: str) -> bool:
+    """Return True when HTTP 400/413 indicates prompt/context length exceeded."""
+    return status in {400, 413} and bool(_CONTEXT_TOO_LONG_RE.search(body or ""))
+
+
 _DAILY_QUOTA_RE = re.compile(
     r"(tokens per day|requests per day|\btpd\b|\brpd\b|"
     r"daily quota|daily limit|quota exceeded for today|insufficient_quota)",
@@ -450,8 +471,21 @@ class OpenAICompatibleAdapter:
                 status, body = self._transport(
                     self._url, headers, payload, self._timeout_s
                 )
-            except TimeoutError as exc:
-                raise AdapterError(f"Model API call timed out: {exc}") from exc
+            except (TimeoutError, urllib.error.URLError, ConnectionError, OSError) as exc:
+                if attempt < self._max_retries:
+                    wait_s = min(self._base_delay_s * (2**attempt), self._max_wait_s)
+                    logger.warning(
+                        "Retrying model API after network/timeout error (attempt %d/%d, wait=%.2fs): %s",
+                        attempt + 1,
+                        self._max_retries,
+                        wait_s,
+                        exc,
+                    )
+                    self._sleep(wait_s)
+                    continue
+                raise ServerError(
+                    f"Model API network/timeout error after {self._max_retries} retries: {exc}"
+                ) from exc
 
             if status == 429 or 500 <= status < 600:
                 if status == 429 and is_daily_quota_error(body):
@@ -483,11 +517,16 @@ class OpenAICompatibleAdapter:
                         attempts=self._max_retries + 1,
                         detail=detail,
                     )
-                raise AdapterError(
+                raise ServerError(
                     f"Model API failed after {self._max_retries} retries (HTTP {status}): {detail}"
                 )
 
             if status >= 400:
+                if is_context_too_long_error(status, body):
+                    detail = extract_provider_error_detail(body)
+                    raise ContextTooLongError(
+                        f"Model context too long (HTTP {status}): {detail}"
+                    )
                 tool_use_failed = _parse_tool_use_failed(status, body, tools)
                 if tool_use_failed is not None:
                     logger.warning(
