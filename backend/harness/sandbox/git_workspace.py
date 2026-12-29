@@ -479,6 +479,17 @@ class GitWorkspace:
         self._git_wt(["commit", "--allow-empty", "-m", message.strip()], env=identity_env)
         return self._git_wt(["rev-parse", "HEAD"], env=identity_env).stdout.strip()
 
+    def restore(self, commit_sha: str) -> None:
+        """Restore the isolated worktree to `commit_sha`, wiping uncommitted changes."""
+        if not isinstance(commit_sha, str) or not commit_sha.strip():
+            raise ValueError("commit_sha must be a non-empty string")
+        ref = commit_sha.strip()
+        if ref.startswith("-") or any(ch in _REF_FORBIDDEN_CHARS for ch in ref):
+            raise ValueError(f"Invalid commit_sha '{commit_sha}'")
+        self._git_wt(["rev-parse", "--verify", f"{ref}^{{commit}}"])
+        self._git_wt(["reset", "--hard", ref])
+        self._git_wt(["clean", "-fd"])
+
     def cleanup(self, *, force: bool = False) -> None:
         """Remove the worktree only if nothing changed since the last commit (unless force=True)."""
         if not self.worktree_path.exists():
