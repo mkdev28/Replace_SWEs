@@ -717,6 +717,27 @@ def run_agent(
     initial_state: LoopState | None = None,
 ) -> RunResult:
     """Execute the bounded H5.1 agent loop against an injected RunContext."""
+    if initial_state is None:
+        from backend.harness.oh.loop import load_harness_loop_mode, run_agent_openhands
+
+        if load_harness_loop_mode() == "openhands":
+            return run_agent_openhands(
+                config,
+                inputs,
+                ctx,
+                workspace=workspace,
+                check_runner=check_runner,
+                output_models=output_models,
+                clock=clock,
+                max_tokens=max_tokens,
+                min_call_tokens=min_call_tokens,
+                no_progress_threshold=no_progress_threshold,
+                run_id=run_id,
+                git_workspace=git_workspace,
+                protected_paths=protected_paths,
+                project_id=project_id,
+            )
+
     if initial_state is not None:
         state = initial_state
         resolved_run_id = state.run_id

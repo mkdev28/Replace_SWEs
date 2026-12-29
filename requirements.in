@@ -1,0 +1,6 @@
+pydantic==2.14.4
+pytest==9.2.0
+ruff==0.17.8
+pyyaml
+openhands-sdk==1.73.1
+litellm!=1.82.7,!=1.82.8,!=1.107.0
