@@ -1,5 +1,7 @@
-# State: developer B
-- Current module: M24 (`todo`, ready to plan on `mod/M24-caps-failure-handling`)
-- Last completed: M49 (`done`, PR #42 merged at `3ca02bc`, marked `done` at `c32455f`)
-- Next action: `/h-plan M24`
-- Blocked on: nothing
+# State: B
+
+- **Current module**: `M24` (Caps, failure handling, tasks 6 and 7)
+- **Branch**: `mod/M24-caps-failure-handling`
+- **Status**: All 6 steps of `vault/plans/M24.md` implemented and committed; running `vault.py verify M24`.
+- **Next**: Review M24 verification output and hand off for human review/acceptance.
+- **Blocked**: None.

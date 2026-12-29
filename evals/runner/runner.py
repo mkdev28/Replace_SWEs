@@ -46,6 +46,45 @@ _FEATURE_FAKE_EDITS: dict[str, tuple[str, str, str]] = {
             "        return True"
         ),
     ),
+    "feat-retry-backoff-006": (
+        "src/backoff.py",
+        '    raise NotImplementedError("Implement compute_backoff")',
+        (
+            "    if attempt < 0 or base <= 0 or cap < base:\n"
+            '        raise ValueError("invalid backoff parameters")\n'
+            "    return min(cap, base * (2 ** attempt))"
+        ),
+    ),
+    "refactor-pricing-007": (
+        "src/orders.py",
+        (
+            "def calculate_order_total(\n"
+            '    unit_price: float, quantity: int, tier: str = "standard"\n'
+            ") -> float:\n"
+            "    if quantity < 0 or unit_price < 0:\n"
+            '        raise ValueError("price and quantity must be non-negative")\n'
+            "    subtotal = unit_price * quantity\n"
+            '    rates = {"standard": 0.0, "silver": 0.05, "gold": 0.15}\n'
+            "    if tier not in rates:\n"
+            '        raise ValueError(f"unknown tier: {tier}")\n'
+            "    return round(subtotal * (1.0 - rates[tier]), 2)"
+        ),
+        (
+            "def apply_tier_discount(amount: float, tier: str) -> float:\n"
+            "    if amount < 0:\n"
+            '        raise ValueError("amount must be non-negative")\n'
+            '    rates = {"standard": 0.0, "silver": 0.05, "gold": 0.15}\n'
+            "    if tier not in rates:\n"
+            '        raise ValueError(f"unknown tier: {tier}")\n'
+            "    return round(amount * (1.0 - rates[tier]), 2)\n\n\n"
+            "def calculate_order_total(\n"
+            '    unit_price: float, quantity: int, tier: str = "standard"\n'
+            ") -> float:\n"
+            "    if quantity < 0 or unit_price < 0:\n"
+            '        raise ValueError("price and quantity must be non-negative")\n'
+            "    return apply_tier_discount(unit_price * quantity, tier)"
+        ),
+    ),
 }
 
 

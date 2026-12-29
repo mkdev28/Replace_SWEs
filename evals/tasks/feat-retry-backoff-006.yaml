@@ -1,0 +1,11 @@
+{
+  "id": "feat-retry-backoff-006",
+  "repo": "evals/repos/retry-backoff",
+  "instruction": "Implement compute_backoff(attempt: int, base: float = 0.5, cap: float = 10.0) -> float in src/backoff.py: raise ValueError if attempt < 0 or base <= 0 or cap < base; otherwise return min(cap, base * (2 ** attempt)).",
+  "checks": ["pytest -q"],
+  "hidden_checks": ["pytest -q tests_hidden"],
+  "limits": {
+    "max_steps": 25,
+    "token_cap": 150000
+  }
+}

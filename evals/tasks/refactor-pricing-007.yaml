@@ -1,0 +1,11 @@
+{
+  "id": "refactor-pricing-007",
+  "repo": "evals/repos/pricing-refactor",
+  "instruction": "Refactor src/orders.py by extracting apply_tier_discount(amount: float, tier: str) -> float (validating amount >= 0 and tier in {'standard', 'silver', 'gold'}, returning round(amount * (1.0 - rate), 2)) and updating calculate_order_total to delegate to apply_tier_discount while keeping all existing behavior.",
+  "checks": ["pytest -q"],
+  "hidden_checks": ["pytest -q tests_hidden"],
+  "limits": {
+    "max_steps": 25,
+    "token_cap": 150000
+  }
+}
