@@ -334,12 +334,9 @@ def run_agent_openhands(
     )
 
     no_progress_warnings: list[str] = []
-    no_progress_max_count = 0
-    no_progress_last_tool = ""
     conv_ref: dict[str, Any] = {}
 
     def _emit_with_no_progress(kind: Any, data: dict[str, Any]) -> None:
-        nonlocal no_progress_max_count, no_progress_last_tool
         bridge.emit(kind, data)
         kind_val = getattr(kind, "value", str(kind))
         if (
@@ -364,9 +361,6 @@ def run_agent_openhands(
                     f"No progress detected: '{tname}' repeated the same "
                     f"result {count} times. Try something else."
                 )
-                if count > no_progress_max_count:
-                    no_progress_max_count = count
-                    no_progress_last_tool = tname
                 conv = conv_ref.get("conv")
                 if conv is not None:
                     conv.pause()
@@ -492,11 +486,7 @@ def run_agent_openhands(
                 and not stopped_by_harness
             ):
                 loop_state.record_error(getattr(obs, "text", "tool_error"))
-            elif (
-                obs is not None
-                and not getattr(obs, "is_error", False)
-                and not no_progress_warnings
-            ):
+            elif obs is not None and not getattr(obs, "is_error", False):
                 loop_state.consecutive_same_error = 0
                 loop_state.last_error = ""
 
@@ -700,19 +690,6 @@ def run_agent_openhands(
             if no_progress_warnings and not adapter_state.finish_succeeded:
                 warning_text = "\n".join(no_progress_warnings)
                 no_progress_warnings.clear()
-                if no_progress_max_count > no_progress_threshold + 1:
-                    loop_state.record_error(f"no_progress: {no_progress_last_tool}")
-                no_progress_max_count = 0
-                post_limit = check_limits(loop_state, config.limits, clock())
-                if post_limit is not None:
-                    if not limit_emitted:
-                        limit_emitted = True
-                        bridge.emit(
-                            EventKind.LIMIT,
-                            {"step": loop_state.steps, "reason": post_limit},
-                            step=loop_state.steps,
-                        )
-                    return _blocked(post_limit)
                 conv.send_message(warning_text)
                 continue
 

@@ -825,13 +825,14 @@ def test_protected_path_tampering_checked_before_checks_and_git_error_fails(
     assert "git_workspace_diff_failed" in res2.reason
 
 
-def test_no_progress_threshold_warns_and_stops_repeated_tool_loop(
+def test_no_progress_threshold_warns_only_and_allows_finish(
     tmp_path: Path,
 ) -> None:
     ws = tmp_path / "ws"
     ws.mkdir()
     (ws / "loop.txt").write_text("same content\n", encoding="utf-8")
     cfg = _make_config(tmp_path, limits=Limits(max_steps=30, token_cap=50000))
+
     def _read_reply(i: int) -> ModelReply:
         return ModelReply(
             tool_calls=[ToolCall(id=f"c_r{i}", name="read", args={"path": "loop.txt"})],
@@ -839,7 +840,15 @@ def test_no_progress_threshold_warns_and_stops_repeated_tool_loop(
             stop_reason="tool_calls",
         )
 
-    fake = FakeModelAdapter([_read_reply(i) for i in range(1, 10)])
+    replies = [_read_reply(i) for i in range(1, 7)]
+    replies.append(
+        ModelReply(
+            tool_calls=[_finish_call(summary="recovered after warnings")],
+            usage=Usage(input_tokens=10, output_tokens=5),
+            stop_reason="tool_calls",
+        )
+    )
+    fake = FakeModelAdapter(replies)
     res = run_agent_openhands(
         cfg,
         _TaskInput(),
@@ -847,14 +856,13 @@ def test_no_progress_threshold_warns_and_stops_repeated_tool_loop(
         workspace=str(ws),
         no_progress_threshold=2,
     )
-    assert res.status == "blocked"
-    assert "repeated_error" in res.reason
-    assert "no_progress: read" in res.reason
-    # 5 calls: 2 normal + 3rd triggers warning + 4th & 5th trigger repeated_error limit
-    assert len(fake.calls) == 5
-    # Call 4 (index 3) must have received the no-progress warning message
-    assert any(
-        "No progress detected: 'read' repeated the same result 3 times"
-        in str(m.get("content", ""))
-        for m in fake.calls[3].messages
-    )
+    assert res.status == "done"
+    assert res.summary == "recovered after warnings"
+    assert len(fake.calls) == 7
+    # Calls 4, 5, 6, 7 (indices 3..6) must have received warnings for counts 3..6
+    for idx, expected_count in [(3, 3), (4, 4), (5, 5), (6, 6)]:
+        assert any(
+            f"No progress detected: 'read' repeated the same result {expected_count} times"
+            in str(m.get("content", ""))
+            for m in fake.calls[idx].messages
+        )

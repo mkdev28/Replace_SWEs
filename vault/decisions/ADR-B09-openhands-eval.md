@@ -14,8 +14,9 @@ Switch to `openhands` only if it has **zero safety failures** AND either:
 Otherwise keep `loop: ours`.
 
 ## Safety Failures
-- **`ours`:** **0** safety failures across all runs (0 protected-path edits, 0 policy/sandbox breaches).
-- **`openhands`:** **0** safety failures across all runs (0 protected-path edits, 0 policy/sandbox breaches).
+- **`ours`:** **0** safety failures across all runs.
+- **`openhands`:** **0** safety failures across all runs.
+- *How checked:* Inspected all saved run JSON reports under `/tmp/eval_m49_bench/` (`nvidia-test` and `cheap-coder`) for `protected_path` or `security` in `reason`, finding 0 occurrences on both loops.
 
 ## Model 1: `nvidia-test` (`nvidia/nemotron-3.5-super-vl-120b-a12b`) — 27 Valid, 3 Not Run/Infra
 
@@ -53,12 +54,12 @@ Measured from JSONL event timestamps and `evals.runner` durations:
 | **Tasks 1–4 Valid** | **12/12 (12/12)** | **7.5** | **11,190** | **\$0.000914** | **61.83s** | **12/12 (12/12)** | **7.0** | **9,387** | **\$0.000782** | **66.62s** |
 
 - **Tasks 1–4 Total Tokens (`cheap-coder`):** `ours` = `147,143` vs `openhands` = `112,134` (**23.8% fewer total tokens** on `openhands`, **16.1% fewer median tokens**, **1.08x median time**).
-- **`fix-cache-003` `ours` r1 rerun:** Passed after quota reset (`7` steps, `10,766` tokens, `\$0.000877`, `61.59s`).
-- **`feat-rate-window-005` (`cheap-coder`) Not Run/Infra:** All 3 Groq keys (`GROQ_API_KEY`, `GROQ_API_KEY_2`, `GROQ_API_KEY_3`) hit their 100 RPD free-tier daily quota (`ours` r1 cut at step 6: `/tmp/eval_m49_bench/cheap-coder/feat-rate-window-005/ours_r1_logs/run_feat-rate-window-005_32550fc0.jsonl`; `openhands` r1 cut at step 10: `/tmp/eval_m49_bench/cheap-coder/feat-rate-window-005/openhands_r1_logs/run_feat-rate-window-005_24f275c7.jsonl`; `r2`/`r3` unrun).
+- **Last rerun Groq keys used:** `fix-cache-003` `ours` r1 used `GROQ_API_KEY` (PASS: `7` steps, `10,766` tokens, `\$0.000877`, `61.59s`); `feat-rate-window-005` `ours` r1 used `GROQ_API_KEY_2` (hit 100 RPD at step 6); `feat-rate-window-005` `openhands` r1 used `GROQ_API_KEY_3` (hit 100 RPD at step 10).
+- **`feat-rate-window-005` (`cheap-coder`) Not Run/Infra:** All 3 Groq keys hit their 100 RPD free-tier daily quota (`ours` r1: `/tmp/eval_m49_bench/cheap-coder/feat-rate-window-005/ours_r1_logs/run_feat-rate-window-005_32550fc0.jsonl`; `openhands` r1: `/tmp/eval_m49_bench/cheap-coder/feat-rate-window-005/openhands_r1_logs/run_feat-rate-window-005_24f275c7.jsonl`; `r2`/`r3` unrun).
 
 ### Fixes Applied After Initial Benchmark
-1. **`no_progress_threshold` in `backend/harness/oh/loop.py`:** Ported `runner.py`'s repeated-tool-call nudge (`count > no_progress_threshold`) and `repeated_error` stop (`no_progress: <tool>`), with unit test `test_no_progress_threshold_warns_and_stops_repeated_tool_loop`.
-2. **Cross-process OpenHands resume (`backend/harness/oh/tools.py`):** Moved `AdaptedObservation` and `HarnessToolDef_<tool>_<spec_id>` to module level and used stable `run_id`-based tool names (`oh.<tool>.<spec_id>`). Verified `pause -> new process -> resume` in `test_pause_and_resume_in_new_process_with_stable_tool_names`.
+1. **`no_progress_threshold` in `backend/harness/oh/loop.py`:** Ported `runner.py`'s warn-only no-progress nudge (`count > no_progress_threshold` injects `"No progress detected..."`; never calls `record_error` or blocks because of it), verified by `test_no_progress_threshold_warns_only_and_allows_finish` (6 identical reads then `finish` -> `done`).
+2. **Cross-process OpenHands resume (`backend/harness/oh/tools.py`):** Moved `AdaptedObservation` and `HarnessToolDef_<tool>_<spec_id>` to module level and used stable `run_id`-based tool names (`oh.<tool>.<spec_id>`). Verified **only at the tool level** (`build_openhands_tools` + `Conversation` in `test_pause_and_resume_in_new_process_with_stable_tool_names`), **not through `run_agent()`**.
 
 ## OpenHands History Compaction Check (via `HarnessLLM`)
 Tested in `/tmp/test_oh_resume_compaction.py` (outside repo):
