@@ -160,10 +160,18 @@ def _finalize_result(
         diff = git_workspace.diff()
         changed_files = [p for p in diff.changed_files if p not in tampered_protected]
     except GitWorkspaceError as exc:
+        err_msg = f"git_workspace_diff_failed: {exc}"
         bridge.emit(
             EventKind.ERROR,
-            {"step": state.steps, "error": f"git_workspace_diff_failed: {exc}"},
+            {"step": state.steps, "error": err_msg},
             step=state.steps,
+        )
+        return result.model_copy(
+            update={
+                "status": "failed",
+                "reason": err_msg,
+                "changed_files": changed_files,
+            }
         )
 
     if tampered_protected:
@@ -252,6 +260,7 @@ def run_agent_openhands(
 
     from backend.harness.oh.llm import (
         HarnessLLM,
+        LimitReachedError,
         ProviderRejectedReplyError,
         is_rejected_reply,
     )
@@ -342,6 +351,9 @@ def run_agent_openhands(
     last_reply: ModelReply | None = None
     conv_ref: dict[str, Any] = {}
 
+    def _is_turn_end_limit(reason: str) -> bool:
+        return reason.startswith(("max_steps", "token_cap"))
+
     def _trigger_limit(reason: str) -> None:
         nonlocal stopped_by_harness, stop_reason, limit_emitted
         stopped_by_harness = True
@@ -357,6 +369,33 @@ def run_agent_openhands(
         conv = conv_ref.get("conv")
         if conv is not None:
             conv.pause()
+
+    def _before_model_call() -> None:
+        nonlocal stopped_by_harness, stop_reason, limit_emitted
+        limit_reason = check_limits(loop_state, config.limits, clock())
+        if limit_reason is None:
+            effective = remaining_max_tokens(
+                loop_state,
+                config.limits,
+                max_tokens,
+                min_call_tokens=min_call_tokens,
+            )
+            if effective is None:
+                limit_reason = (
+                    f"token_cap budget too small for a useful call "
+                    f"({config.limits.token_cap - loop_state.total_tokens} remaining)"
+                )
+        if limit_reason is not None:
+            stopped_by_harness = True
+            stop_reason = limit_reason
+            if not limit_emitted:
+                limit_emitted = True
+                bridge.emit(
+                    EventKind.LIMIT,
+                    {"step": loop_state.steps, "reason": limit_reason},
+                    step=loop_state.steps,
+                )
+            raise LimitReachedError(limit_reason)
 
     def _on_reply(reply: ModelReply, paused_s: float) -> None:
         nonlocal last_reply
@@ -380,12 +419,16 @@ def run_agent_openhands(
                 {"step": loop_state.steps, "error": reason},
                 step=loop_state.steps,
             )
+            loop_state.nudges += 1
+            loop_state.consecutive_nudges += 1
             loop_state.record_error(reason)
         else:
             last_reply = reply
+            if reply.tool_calls:
+                loop_state.consecutive_nudges = 0
 
         limit_reason = check_limits(loop_state, config.limits, clock())
-        if limit_reason is not None:
+        if limit_reason is not None and not _is_turn_end_limit(limit_reason):
             _trigger_limit(limit_reason)
 
     def _on_oh_event(event: Any) -> None:
@@ -417,7 +460,7 @@ def run_agent_openhands(
                 loop_state.last_error = ""
 
         limit_reason = check_limits(loop_state, config.limits, clock())
-        if limit_reason is not None:
+        if limit_reason is not None and not _is_turn_end_limit(limit_reason):
             _trigger_limit(limit_reason)
 
     def _blocked(reason: str) -> RunResult:
@@ -531,6 +574,7 @@ def run_agent_openhands(
             min_call_tokens=min_call_tokens,
         ),
         on_reply=_on_reply,
+        before_call=_before_model_call,
     )
     agent = Agent(
         llm=harness_llm,
@@ -585,6 +629,8 @@ def run_agent_openhands(
                 conv.run()
             except ConversationRunError as exc:
                 cause = exc.__cause__
+                if isinstance(cause, LimitReachedError):
+                    return _blocked(cause.reason)
                 if isinstance(cause, ProviderRejectedReplyError):
                     post_limit = check_limits(loop_state, config.limits, clock())
                     if post_limit is not None:
@@ -610,6 +656,31 @@ def run_agent_openhands(
                     f"waiting_for_approval: {adapter_state.approval_pending.request_id}"
                 )
 
+            def _check_protected_before_checks() -> RunResult | None:
+                if git_workspace is None:
+                    return None
+                try:
+                    tampered = git_workspace.touched_protected_paths(protected_paths)
+                except GitWorkspaceError as exc:
+                    return _failed(f"git_workspace_diff_failed: {exc}")
+                if tampered:
+                    try:
+                        git_workspace.restore_protected(protected_paths)
+                    except GitWorkspaceError:
+                        pass
+                    msg = f"protected_path_modified: {', '.join(tampered)}"
+                    bridge.emit(
+                        EventKind.ERROR,
+                        {
+                            "step": loop_state.steps,
+                            "error": msg,
+                            "protected_paths": tampered,
+                        },
+                        step=loop_state.steps,
+                    )
+                    return _failed(msg)
+                return None
+
             if adapter_state.finish_succeeded:
                 raw_out = adapter_state.finish_output or {}
                 try:
@@ -634,17 +705,17 @@ def run_agent_openhands(
                 out_status = out_data.get("status", "done")
                 out_summary = str(out_data.get("summary", ""))
                 out_reason = str(out_data.get("reason", ""))
-                out_files = out_data.get("changed_files")
 
                 if out_status == "blocked":
                     return _blocked(out_reason or out_summary or "Agent blocked")
 
+                tamper_result = _check_protected_before_checks()
+                if tamper_result is not None:
+                    return tamper_result
+
                 checks_ok, check_msg = _run_configured_checks(config, ctx, check_runner)
                 if checks_ok:
-                    return _done(
-                        out_summary,
-                        list(out_files) if isinstance(out_files, list) else None,
-                    )
+                    return _done(out_summary)
 
                 loop_state.failed_finishes += 1
                 loop_state.record_error(check_msg)
@@ -673,6 +744,7 @@ def run_agent_openhands(
                 and config.checks
                 and check_runner is not None
             ):
+                loop_state.consecutive_nudges = 0
                 trimmed = last_reply.text.strip()
                 synthetic = ToolCall(
                     id=f"plain_finish_{loop_state.steps}",
@@ -704,6 +776,9 @@ def run_agent_openhands(
                         loop_state.record_error(f"finish: {approval.output}")
                         conv.send_message(f"finish denied: {approval.output}")
                         continue
+                tamper_result = _check_protected_before_checks()
+                if tamper_result is not None:
+                    return tamper_result
                 checks_ok, check_msg = _run_configured_checks(config, ctx, check_runner)
                 if checks_ok:
                     return _done(trimmed, completed_by="text_fallback")
@@ -713,6 +788,10 @@ def run_agent_openhands(
                 continue
 
             # No finish called -> nudge and continue
+            loop_state.nudges += 1
+            loop_state.consecutive_nudges += 1
+            if loop_state.consecutive_nudges > 2:
+                loop_state.record_error("No tool call after 2 nudges")
             post_limit = check_limits(loop_state, config.limits, clock())
             if post_limit is not None:
                 if not limit_emitted:

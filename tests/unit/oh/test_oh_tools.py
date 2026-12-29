@@ -265,20 +265,21 @@ def test_model_visible_schema_matches_input_model_without_extra_sdk_fields(
         conv.close()
 
 
-def test_bad_and_extra_args_rejected_before_executor_with_zero_events(
+def test_bad_args_rejected_before_executor_and_extra_args_ignored(
     tmp_path: Path,
 ) -> None:
     ws = tmp_path / "real_ws"
     ws.mkdir()
+    (ws / "sample.txt").write_text("hello extra\n", encoding="utf-8")
     policy = _allow_all_policy(tmp_path)
     reg = _make_registry()
 
-    messages = [
+    # 1. Missing required args ('path' and 'content' for write) rejected before executor.
+    messages_bad = [
         Message(
             role="assistant",
             content=[],
             tool_calls=[
-                # Missing required 'path' and 'content' for write
                 MessageToolCall(
                     id="c_bad",
                     name="write",
@@ -289,20 +290,48 @@ def test_bad_and_extra_args_rejected_before_executor_with_zero_events(
         ),
         Message(role="assistant", content=[TextContent(text="done")]),
     ]
-    events: list[tuple[str, dict[str, Any]]] = []
-    _, _, oh_events = _run_with_llm(
-        tmp_path,
+    events_bad: list[tuple[str, dict[str, Any]]] = []
+    _, _, oh_events_bad = _run_with_llm(
+        tmp_path / "bad_case",
         registry=reg,
         policy=policy,
-        messages=messages,
-        events=events,
+        messages=messages_bad,
+        events=events_bad,
         workspace=ws,
     )
-
-    # OpenHands validates args before ToolExecutor.__call__, so our events never fire.
-    assert events == []
-    err_events = [e for e in oh_events if type(e).__name__ == "AgentErrorEvent"]
+    assert events_bad == []
+    err_events = [e for e in oh_events_bad if type(e).__name__ == "AgentErrorEvent"]
     assert len(err_events) == 1
+
+    # 2. Extra args on read (e.g. line_start, line_end) are ignored like ReadInput.
+    messages_extra = [
+        Message(
+            role="assistant",
+            content=[],
+            tool_calls=[
+                MessageToolCall(
+                    id="c_extra",
+                    name="read",
+                    arguments=json.dumps({"path": "sample.txt", "line_start": 1, "line_end": 5}),
+                    origin="completion",
+                ),
+            ],
+        ),
+        Message(role="assistant", content=[TextContent(text="done")]),
+    ]
+    events_extra: list[tuple[str, dict[str, Any]]] = []
+    _, _, oh_events_extra = _run_with_llm(
+        tmp_path / "extra_case",
+        registry=reg,
+        policy=policy,
+        messages=messages_extra,
+        events=events_extra,
+        workspace=ws,
+    )
+    assert [e for e in oh_events_extra if type(e).__name__ == "AgentErrorEvent"] == []
+    tool_results = [data for kind, data in events_extra if kind == "tool_result"]
+    assert len(tool_results) == 1
+    assert tool_results[0]["ok"] is True
 
 
 def test_finish_failure_deny_and_reject_never_mark_finish_succeeded(

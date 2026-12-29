@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, create_model
+from pydantic import BaseModel, ConfigDict, create_model
 
 from backend.harness.approvals import (
     ApprovalManager,
@@ -153,11 +153,23 @@ def _get_or_create_action_class(tool_name: str, input_model: type[BaseModel]) ->
     safe_name = "".join(ch if ch.isalnum() else "_" for ch in tool_name)
     cls_name = f"HarnessAction_{safe_name}_{schema_hash}"
 
+    lenient_base = globals().get("LenientAction")
+    if lenient_base is None:
+        lenient_base = type(
+            "LenientAction",
+            (Action,),
+            {
+                "model_config": ConfigDict(**{**Action.model_config, "extra": "ignore"}),
+                "__module__": __name__,
+            },
+        )
+        globals()["LenientAction"] = lenient_base
+
     field_definitions: dict[str, Any] = {
         fname: (finfo.annotation, finfo)
         for fname, finfo in input_model.model_fields.items()
     }
-    action_cls = create_model(cls_name, __base__=Action, **field_definitions)
+    action_cls = create_model(cls_name, __base__=lenient_base, **field_definitions)
     _ACTION_CLASS_CACHE[cache_key] = action_cls
     return action_cls
 

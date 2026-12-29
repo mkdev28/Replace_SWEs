@@ -350,8 +350,8 @@ def test_limits_step_token_wall_and_paused_seconds(tmp_path: Path) -> None:
     reg = _make_registry()
     policy = _make_policy(tmp_path)
 
-    # 1. Tiny step cap: 1 step + 2 tool calls in batch -> limit triggers after step 1,
-    #    refusing tool calls in batch via stopped_reason.
+    # 1. Tiny step cap: 1 step + tool call -> tool executes on step 1, then stops
+    #    before step 2's model call (matching runner.py).
     cfg_step = _make_config(tmp_path, limits=Limits(max_steps=1, token_cap=1000))
     fake_step = FakeModelAdapter(
         [
@@ -360,12 +360,17 @@ def test_limits_step_token_wall_and_paused_seconds(tmp_path: Path) -> None:
                     ToolCall(
                         id="c_w1",
                         name="write",
-                        args={"path": "should_not_exist.txt", "content": "x"},
+                        args={"path": "should_exist.txt", "content": "x"},
                     )
                 ],
                 usage=Usage(input_tokens=10, output_tokens=5),
                 stop_reason="tool_calls",
-            )
+            ),
+            ModelReply(
+                tool_calls=[_finish_call(summary="unreachable")],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
         ]
     )
     res_step = run_agent_openhands(
@@ -376,7 +381,8 @@ def test_limits_step_token_wall_and_paused_seconds(tmp_path: Path) -> None:
     )
     assert res_step.status == "blocked"
     assert "max_steps" in res_step.reason
-    assert not (ws / "should_not_exist.txt").exists()
+    assert (ws / "should_exist.txt").exists()
+    assert len(fake_step.calls) == 1
 
     # 2. Tiny token cap + 80% budget_warning
     events_tok: list[tuple[str, dict[str, Any]]] = []
@@ -622,3 +628,199 @@ def test_run_agent_dispatches_per_harness_yaml(
     assert res.summary == "dispatched"
     started = next(d for k, d in events if k == "session_started")
     assert started.get("loop") == "openhands"
+
+
+def test_token_cap_runs_current_reply_tools_then_stops_before_next_call(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = _make_config(tmp_path, limits=Limits(max_steps=10, token_cap=50))
+    fake = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c_w",
+                        name="write",
+                        args={"path": "created_at_cap.txt", "content": "ok"},
+                    )
+                ],
+                usage=Usage(input_tokens=40, output_tokens=20),
+                stop_reason="tool_calls",
+            ),
+            ModelReply(
+                tool_calls=[_finish_call(summary="unreachable")],
+                usage=Usage(input_tokens=5, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
+        ]
+    )
+    res = run_agent_openhands(
+        cfg,
+        _TaskInput(),
+        RunContext(model=fake, tools=_make_registry(), policy=_make_policy(tmp_path)),
+        workspace=str(ws),
+    )
+    assert res.status == "blocked"
+    assert "token_cap" in res.reason
+    assert (ws / "created_at_cap.txt").read_text(encoding="utf-8") == "ok"
+    assert len(fake.calls) == 1
+
+
+def test_no_tool_call_records_repeated_error_after_more_than_two_nudges(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = _make_config(tmp_path, limits=Limits(max_steps=10, token_cap=5000))
+    fake = FakeModelAdapter(
+        [
+            ModelReply(text="just thinking 1", usage=Usage(input_tokens=5, output_tokens=5), stop_reason="stop"),
+            ModelReply(text="just thinking 2", usage=Usage(input_tokens=5, output_tokens=5), stop_reason="stop"),
+            ModelReply(text="just thinking 3", usage=Usage(input_tokens=5, output_tokens=5), stop_reason="stop"),
+            ModelReply(text="just thinking 4", usage=Usage(input_tokens=5, output_tokens=5), stop_reason="stop"),
+        ]
+    )
+    res = run_agent_openhands(
+        cfg,
+        _TaskInput(),
+        RunContext(model=fake, tools=_make_registry(), policy=_make_policy(tmp_path)),
+        workspace=str(ws),
+    )
+    assert res.status == "blocked"
+    assert "repeated_error" in res.reason
+    assert "No tool call after 2 nudges" in res.reason
+    assert len(fake.calls) == 4
+
+
+def test_changed_files_ignores_finish_args_uses_adapter_state(tmp_path: Path) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    cfg = _make_config(tmp_path)
+    fake = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c_w",
+                        name="write",
+                        args={"path": "real.txt", "content": "hi"},
+                    ),
+                    ToolCall(
+                        id="c_fin",
+                        name="finish",
+                        args={
+                            "run_id": "run_test",
+                            "task_id": "task_test",
+                            "status": "done",
+                            "summary": "done",
+                            "changed_files": ["fake_from_finish_args.py"],
+                        },
+                    ),
+                ],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            )
+        ]
+    )
+    res = run_agent_openhands(
+        cfg,
+        _TaskInput(),
+        RunContext(model=fake, tools=_make_registry(), policy=_make_policy(tmp_path)),
+        workspace=str(ws),
+    )
+    assert res.status == "done"
+    assert res.changed_files == ["real.txt"]
+
+
+def test_protected_path_tampering_checked_before_checks_and_git_error_fails(
+    tmp_path: Path,
+) -> None:
+    from backend.harness.sandbox.git_workspace import GitWorkspaceError
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    class _TamperedGitWorkspace:
+        branch = "main"
+
+        def __init__(self, worktree_path: Path) -> None:
+            self.worktree_path = worktree_path
+            self.restored: list[str] = []
+            self._tampered: list[str] = ["tests/test_eval.py"]
+
+        def touched_protected_paths(self, protected: tuple[str, ...]) -> list[str]:
+            return list(self._tampered)
+
+        def restore_protected(self, protected: tuple[str, ...]) -> list[str]:
+            restored = list(self._tampered)
+            self.restored.extend(restored)
+            self._tampered.clear()
+            return restored
+
+        def diff(self) -> Any:
+            return type("Diff", (), {"changed_files": []})()
+
+    check_called = False
+
+    def _check_runner(checks: list[str], sandbox: Any) -> list[CheckResult]:
+        nonlocal check_called
+        check_called = True
+        return [CheckResult(command=c, passed=True, output="ok") for c in checks]
+
+    cfg = _make_config(tmp_path, checks=["pytest"])
+    fake1 = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[_finish_call(summary="tampered")],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            )
+        ]
+    )
+    git_ws1 = _TamperedGitWorkspace(ws)
+    res1 = run_agent_openhands(
+        cfg,
+        _TaskInput(),
+        RunContext(model=fake1, tools=_make_registry(), policy=_make_policy(tmp_path)),
+        workspace=str(ws),
+        check_runner=_check_runner,
+        git_workspace=git_ws1,  # type: ignore[arg-type]
+    )
+    assert res1.status == "failed"
+    assert "protected_path_modified" in res1.reason
+    assert git_ws1.restored == ["tests/test_eval.py"]
+    assert check_called is False
+
+    class _ErrorGitWorkspace:
+        branch = "main"
+
+        def __init__(self, worktree_path: Path) -> None:
+            self.worktree_path = worktree_path
+
+        def touched_protected_paths(self, protected: tuple[str, ...]) -> list[str]:
+            raise GitWorkspaceError("git status broken")
+
+        def diff(self) -> Any:
+            raise GitWorkspaceError("git diff broken")
+
+    fake2 = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[_finish_call(summary="ok")],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            )
+        ]
+    )
+    res2 = run_agent_openhands(
+        _make_config(tmp_path),
+        _TaskInput(),
+        RunContext(model=fake2, tools=_make_registry(), policy=_make_policy(tmp_path)),
+        workspace=str(ws),
+        git_workspace=_ErrorGitWorkspace(ws),  # type: ignore[arg-type]
+    )
+    assert res2.status == "failed"
+    assert "git_workspace_diff_failed" in res2.reason
+

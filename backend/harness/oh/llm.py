@@ -37,6 +37,14 @@ class ProviderRejectedReplyError(RuntimeError):
         super().__init__(reason)
 
 
+class LimitReachedError(RuntimeError):
+    """Raised by HarnessLLM when a harness limit is reached before the next model call."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+        super().__init__(reason)
+
+
 def _oh_messages_to_openai(messages: list[Message]) -> list[dict[str, Any]]:
     converted: list[dict[str, Any]] = []
     for msg in messages:
@@ -71,6 +79,7 @@ class HarnessLLM(LLM):
     _target_model: str = PrivateAttr()
     _max_tokens_fn: Callable[[], int | None] | None = PrivateAttr(default=None)
     _on_reply: Callable[[ModelReply, float], None] | None = PrivateAttr(default=None)
+    _before_call: Callable[[], None] | None = PrivateAttr(default=None)
 
     def __init__(
         self,
@@ -80,6 +89,7 @@ class HarnessLLM(LLM):
         max_tokens: int = 4096,
         max_tokens_fn: Callable[[], int | None] | None = None,
         on_reply: Callable[[ModelReply, float], None] | None = None,
+        before_call: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(
             model=model_name,
@@ -91,6 +101,7 @@ class HarnessLLM(LLM):
         self._target_model = model_name
         self._max_tokens_fn = max_tokens_fn
         self._on_reply = on_reply
+        self._before_call = before_call
 
     def uses_responses_api(self) -> bool:
         return False
@@ -106,6 +117,9 @@ class HarnessLLM(LLM):
         add_summary: bool = True,
         **kwargs: Any,
     ) -> LLMResponse:
+        if self._before_call is not None:
+            self._before_call()
+
         oai_messages = _oh_messages_to_openai(messages)
         oai_tools: list[dict[str, Any]] | None = None
         if tools:
