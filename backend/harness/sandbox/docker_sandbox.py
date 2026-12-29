@@ -1,10 +1,17 @@
+import re
 import subprocess
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from backend.harness.sandbox.local import SandboxCrashedError
 from backend.schemas.sandbox import ExecResult
+
+_CONTAINER_CRASH_RE = re.compile(
+    r"(no such container|is not running|cannot exec in a stopped state|container .* not found)",
+    re.IGNORECASE,
+)
 
 CommandRunner = Callable[[list[str], int], ExecResult]
 
@@ -135,6 +142,14 @@ class DockerSandbox:
             detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.exit_code}"
             raise RuntimeError(f"Failed to start Docker sandbox: {detail}")
         self._container_id = res.stdout.strip()
+        self._workspace = workspace
+        self._image = image
+
+    def restart(self) -> None:
+        """Restart the Docker container using the previously started workspace and image."""
+        if getattr(self, "_workspace", None) is None or getattr(self, "_image", None) is None:
+            raise RuntimeError("DockerSandbox was never started; cannot restart.")
+        self.start(self._workspace, self._image)  # type: ignore[arg-type]
 
     def exec(self, cmd: list[str], timeout_s: int) -> ExecResult:
         """Execute `cmd` inside the running Docker container."""
@@ -146,7 +161,14 @@ class DockerSandbox:
             raise ValueError("timeout_s must be positive")
 
         exec_cmd = ["docker", "exec", "-w", "/workspace", self._container_id, *cmd]
-        return self._runner(exec_cmd, timeout_s)
+        res = self._runner(exec_cmd, timeout_s)
+        if not res.timed_out and res.exit_code != 0 and (
+            res.exit_code in {125, 126, 137} or _CONTAINER_CRASH_RE.search(res.stderr or "")
+        ):
+            raise SandboxCrashedError(
+                f"Docker sandbox crashed or container stopped: {res.stderr.strip() or res.exit_code}"
+            )
+        return res
 
     def stop(self) -> None:
         """Force-remove the running Docker container if started."""

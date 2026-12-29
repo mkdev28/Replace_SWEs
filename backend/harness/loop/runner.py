@@ -23,6 +23,7 @@ from backend.harness.loop.limits import (
 from backend.harness.loop.state import LoopState
 from backend.harness.sandbox.docker_sandbox import DEFAULT_PROTECTED_PATHS
 from backend.harness.sandbox.git_workspace import GitWorkspace, GitWorkspaceError
+from backend.harness.sandbox.local import SandboxCrashedError
 from backend.harness.tools.dispatcher import Dispatcher
 from backend.harness.tools.registry import ToolRegistry
 from backend.harness.usage import CostMeter, PriceTable
@@ -534,13 +535,43 @@ def _handle_reply_tools(
             if result.ok:
                 try:
                     result = _execute_tool(ctx.tools, call, workspace)
+                except SandboxCrashedError as exc:
+                    if ctx.sandbox is None or not hasattr(ctx.sandbox, "restart"):
+                        return _failed(state, f"Sandbox crashed: {exc}")
+                    try:
+                        ctx.sandbox.restart()
+                        result = _execute_tool(ctx.tools, call, workspace)
+                    except Exception as retry_exc:  # noqa: BLE001 - fatal sandbox boundary
+                        return _failed(state, f"Sandbox crashed after restart: {retry_exc}")
                 except Exception as exc:  # noqa: BLE001 - fatal tool boundary
                     return _failed(state, f"Tool '{call.name}' crashed: {exc}")
         else:
             try:
                 result = _execute_tool(ctx.tools, call, workspace)
+            except SandboxCrashedError as exc:
+                if ctx.sandbox is None or not hasattr(ctx.sandbox, "restart"):
+                    return _failed(state, f"Sandbox crashed: {exc}")
+                try:
+                    ctx.sandbox.restart()
+                    result = _execute_tool(ctx.tools, call, workspace)
+                except Exception as retry_exc:  # noqa: BLE001 - fatal sandbox boundary
+                    return _failed(state, f"Sandbox crashed after restart: {retry_exc}")
             except Exception as exc:  # noqa: BLE001 - fatal tool boundary
                 return _failed(state, f"Tool '{call.name}' crashed: {exc}")
+
+        if (
+            call.name == "run"
+            and not result.ok
+            and result.output.startswith("Command timed out.")
+            and "narrow" not in result.output.lower()
+        ):
+            result = ToolResult(
+                ok=False,
+                output=(
+                    f"{result.output}\n"
+                    "Hint: narrow the command (e.g. run a single test file or smaller scope)."
+                ),
+            )
 
         if result.ok and call.name in {"write", "edit"}:
             step_changed = True

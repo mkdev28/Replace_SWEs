@@ -447,3 +447,210 @@ def test_malformed_tool_call_records_failed_step_and_replays_on_resume(
         "Malformed tool call: bad json" in str(m.get("content", ""))
         for m in fake_resume.calls[0].messages
     )
+
+
+def test_sandbox_crash_restarts_once_and_fails_when_none_or_double_crash(
+    tmp_path: Path,
+) -> None:
+    from backend.harness.sandbox.local import SandboxCrashedError
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    class _CrashOnceTool:
+        name = "run"
+        description = "run"
+        input_model = ToolCall  # unused in FakeTool-like stub; use RunInput
+
+        def __init__(self, fail_times: int) -> None:
+            from backend.harness.tools.run import RunInput
+
+            self.input_model = RunInput
+            self._left = fail_times
+
+        def run(self, args: Any, workspace: str) -> Any:
+            from backend.schemas.tool import ToolResult
+
+            if self._left > 0:
+                self._left -= 1
+                raise SandboxCrashedError("container died")
+            return ToolResult(ok=True, output="recovered")
+
+    class _FakeSandbox:
+        def __init__(self, fail_restart: bool = False) -> None:
+            self.restarts = 0
+            self._fail_restart = fail_restart
+
+        def start(self, workspace: str, image: str = "local") -> None:
+            pass
+
+        def restart(self) -> None:
+            self.restarts += 1
+            if self._fail_restart:
+                raise RuntimeError("restart failed")
+
+        def exec(self, cmd: list[str], timeout_s: int) -> Any:
+            raise AssertionError("unused")
+
+        def stop(self) -> None:
+            pass
+
+    # 1. Crash once -> restart() -> retry succeeds -> done
+    reg1 = ToolRegistry()
+    reg1.register(_CrashOnceTool(fail_times=1))
+    reg1.register(FinishTool())
+    sb1 = _FakeSandbox()
+    fake1 = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="c1", name="run", args={"cmd": ["echo", "hi"]})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
+            ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c2",
+                        name="finish",
+                        args={"run_id": "r1", "task_id": "t1", "status": "done", "summary": "ok"},
+                    )
+                ],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
+        ]
+    )
+    res1 = run_agent(
+        make_config(tools=["run", "finish"]),
+        TaskInput(),
+        RunContext(model=fake1, tools=reg1, policy=FakePolicy(), sandbox=sb1),
+        workspace=str(ws),
+    )
+    assert res1.status == "done"
+    assert sb1.restarts == 1
+
+    # 2. ctx.sandbox is None -> failed
+    reg2 = ToolRegistry()
+    reg2.register(_CrashOnceTool(fail_times=1))
+    reg2.register(FinishTool())
+    res2 = run_agent(
+        make_config(tools=["run", "finish"]),
+        TaskInput(),
+        RunContext(
+            model=FakeModelAdapter(
+                [
+                    ModelReply(
+                        tool_calls=[ToolCall(id="c1", name="run", args={"cmd": ["echo", "hi"]})],
+                        usage=Usage(input_tokens=10, output_tokens=5),
+                        stop_reason="tool_calls",
+                    )
+                ]
+            ),
+            tools=reg2,
+            policy=FakePolicy(),
+            sandbox=None,
+        ),
+        workspace=str(ws),
+    )
+    assert res2.status == "failed"
+
+    # 3. Double crash after restart() -> failed
+    reg3 = ToolRegistry()
+    reg3.register(_CrashOnceTool(fail_times=2))
+    reg3.register(FinishTool())
+    sb3 = _FakeSandbox()
+    res3 = run_agent(
+        make_config(tools=["run", "finish"]),
+        TaskInput(),
+        RunContext(
+            model=FakeModelAdapter(
+                [
+                    ModelReply(
+                        tool_calls=[ToolCall(id="c1", name="run", args={"cmd": ["echo", "hi"]})],
+                        usage=Usage(input_tokens=10, output_tokens=5),
+                        stop_reason="tool_calls",
+                    )
+                ]
+            ),
+            tools=reg3,
+            policy=FakePolicy(),
+            sandbox=sb3,
+        ),
+        workspace=str(ws),
+    )
+    assert res3.status == "failed"
+    assert sb3.restarts == 1
+
+
+def test_command_timeout_hint_and_h5_12_rows(tmp_path: Path) -> None:
+    from backend.harness.tools.run import RunInput, RunTool
+    from backend.schemas.config import Limits
+    from backend.schemas.sandbox import ExecResult
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    class _TimeoutSandbox:
+        def start(self, workspace: str, image: str = "local") -> None:
+            pass
+
+        def restart(self) -> None:
+            pass
+
+        def exec(self, cmd: list[str], timeout_s: int) -> ExecResult:
+            return ExecResult(exit_code=-1, stdout="", stderr="", timed_out=True, duration_s=1.0)
+
+        def stop(self) -> None:
+            pass
+
+    reg = ToolRegistry()
+    reg.register(ReadTool())
+    reg.register(RunTool(_TimeoutSandbox()))
+    reg.register(FinishTool())
+
+    class _DenyReadPolicy(FakePolicy):
+        def check(self, agent: str, call: ToolCall) -> Decision:
+            if call.name == "read" and call.args.get("path") == "a.txt":
+                return Decision(action="deny", reason="blocked_for_test")
+            return Decision(action="allow")
+
+    fake = FakeModelAdapter(
+        [
+            # 1. Command timeout -> hint to narrow the command
+            ModelReply(
+                tool_calls=[ToolCall(id="c1", name="run", args={"cmd": ["pytest"]})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
+            # 2. Invalid tool arguments -> error returned to model
+            ModelReply(
+                tool_calls=[ToolCall(id="c2", name="read", args={})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
+            # 3. Permission denied -> reason returned to model
+            ModelReply(
+                tool_calls=[ToolCall(id="c3", name="read", args={"path": "a.txt"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
+            # 4. Same error repeated -> suspend (blocked)
+            ModelReply(
+                tool_calls=[ToolCall(id="c4", name="read", args={"path": "a.txt"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            ),
+        ]
+    )
+    assert RunInput is not None
+    res = run_agent(
+        make_config(tools=["read", "run", "finish"], limits=Limits(max_steps=10, token_cap=5000)),
+        TaskInput(),
+        RunContext(model=fake, tools=reg, policy=_DenyReadPolicy()),
+        workspace=str(ws),
+    )
+    assert res.status == "blocked"
+    assert "repeated_error" in res.reason
+    tool_msgs = [m for m in fake.calls[3].messages if m.get("role") == "tool"]
+    assert any("narrow the command" in str(m.get("content", "")).lower() for m in tool_msgs)
+    assert any("blocked_for_test" in str(m.get("content", "")) for m in tool_msgs)
