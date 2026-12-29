@@ -200,10 +200,17 @@ def adapt_tool(
 
     action_cls = _get_or_create_action_class(tool.name, tool.input_model)
 
-    class AdaptedObservation(Observation):
-        pass
+    adapted_obs_cls = globals().get("AdaptedObservation")
+    if adapted_obs_cls is None:
+        adapted_obs_cls = type(
+            "AdaptedObservation",
+            (Observation,),
+            {"__module__": __name__},
+        )
+        globals()["AdaptedObservation"] = adapted_obs_cls
+    AdaptedObservation = adapted_obs_cls
 
-    class AdaptedToolExecutor(ToolExecutor[Any, AdaptedObservation]):
+    class AdaptedToolExecutor(ToolExecutor[Any, Any]):
         def __call__(
             self,
             action: Any,
@@ -374,34 +381,45 @@ def adapt_tool(
     is_read_only = tool.name in {"read", "search", "finish"}
     executor = AdaptedToolExecutor()
 
-    class AdaptedToolDefinition(ToolDefinition[Any, AdaptedObservation]):
-        name = tool.name
+    spec_id = binding_id or run_id or uuid.uuid4().hex[:12]
+    safe_tool = "".join(ch if ch.isalnum() else "_" for ch in tool.name)
+    safe_spec = "".join(ch if ch.isalnum() else "_" for ch in spec_id)
+    def_cls_name = f"HarnessToolDef_{safe_tool}_{safe_spec}"
 
-        @classmethod
-        def create(
-            cls,
-            conv_state: Any = None,
-            **params: Any,
-        ) -> Sequence[AdaptedToolDefinition]:
-            return [
-                cls(
-                    action_type=action_cls,
-                    observation_type=AdaptedObservation,
-                    description=tool.description,
-                    executor=executor,
-                    annotations=ToolAnnotations(
-                        title=tool.name,
-                        readOnlyHint=is_read_only,
-                        destructiveHint=tool.name in {"write", "edit", "run"},
-                        idempotentHint=is_read_only,
-                        openWorldHint=False,
-                    ),
-                )
-            ]
+    def _create_tool_def(
+        cls: type[Any],
+        conv_state: Any = None,
+        **params: Any,
+    ) -> Sequence[Any]:
+        return [
+            cls(
+                action_type=action_cls,
+                observation_type=AdaptedObservation,
+                description=tool.description,
+                executor=executor,
+                annotations=ToolAnnotations(
+                    title=tool.name,
+                    readOnlyHint=is_read_only,
+                    destructiveHint=tool.name in {"write", "edit", "run"},
+                    idempotentHint=is_read_only,
+                    openWorldHint=False,
+                ),
+            )
+        ]
 
-    spec_id = binding_id or uuid.uuid4().hex[:12]
+    tool_def_cls = type(
+        def_cls_name,
+        (ToolDefinition[Any, AdaptedObservation],),
+        {
+            "__module__": __name__,
+            "name": tool.name,
+            "create": classmethod(_create_tool_def),
+        },
+    )
+    globals()[def_cls_name] = tool_def_cls
+
     spec_key = f"oh.{tool.name}.{spec_id}"
-    register_tool(spec_key, AdaptedToolDefinition)
+    register_tool(spec_key, tool_def_cls)
     return OHTool(name=spec_key), spec_key
 
 
@@ -417,6 +435,7 @@ def build_openhands_tools(
     run_id: str = "",
     project_id: str = "",
     state: AdapterState | None = None,
+    binding_id: str | None = None,
     on_approval_pending: Callable[[ApprovalRequest], None] | None = None,
     head_chars: int = 2000,
     tail_chars: int = 2000,
@@ -431,7 +450,7 @@ def build_openhands_tools(
     )
     adapter_state = state if state is not None else AdapterState()
     dispatcher = Dispatcher(registry)
-    binding_id = uuid.uuid4().hex[:12]
+    resolved_binding = binding_id or run_id or uuid.uuid4().hex[:12]
 
     oh_tools: list[Any] = []
     for tool in selected:
@@ -446,7 +465,7 @@ def build_openhands_tools(
             events=events,
             run_id=run_id,
             project_id=project_id,
-            binding_id=binding_id,
+            binding_id=resolved_binding,
             on_approval_pending=on_approval_pending,
             head_chars=head_chars,
             tail_chars=tail_chars,

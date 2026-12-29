@@ -734,3 +734,92 @@ def test_build_openhands_tools_raises_if_openhands_imported_before_isolated_home
     )
     assert proc.returncode != 0
     assert "ensure_isolated_home()" in proc.stderr
+
+
+def test_pause_and_resume_in_new_process_with_stable_tool_names(
+    tmp_path: Path,
+) -> None:
+    import uuid
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "note.txt").write_text("from_phase1\n", encoding="utf-8")
+    oh_ws = tmp_path / "oh_ws"
+    oh_ws.mkdir()
+    persist = tmp_path / "persist"
+    persist.mkdir()
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        json.dumps(
+            {
+                "agent": "developer",
+                "tools": {"read": {"allow": ["**"], "ask": [], "deny": []}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    conv_id = str(uuid.uuid4())
+    run_id = f"stable_{uuid.uuid4().hex[:8]}"
+
+    phase1_code = f"""
+import json, uuid
+from backend.harness.oh.tools import agent_tool_kwargs, build_openhands_tools, ensure_isolated_home
+from backend.harness.policy.engine import PolicyEngine, load_policy
+from backend.harness.tools.read import ReadTool
+from backend.harness.tools.registry import ToolRegistry
+
+ensure_isolated_home()
+from openhands.sdk import Agent, AgentContext, Conversation
+from openhands.sdk.llm import Message, TextContent
+from openhands.sdk.llm.message import MessageToolCall
+from openhands.sdk.testing import TestLLM
+
+reg = ToolRegistry()
+reg.register(ReadTool())
+policy = PolicyEngine(load_policy({str(policy_path)!r}))
+tools, _ = build_openhands_tools(reg, workspace={str(ws)!r}, agent_name="developer", policy=policy, run_id={run_id!r})
+llm = TestLLM.from_messages([
+    Message(role="assistant", content=[], tool_calls=[MessageToolCall(id="c1", name="read", arguments=json.dumps({{"path": "note.txt"}}), origin="completion")]),
+    Message(role="assistant", content=[TextContent(text="unreachable")]),
+])
+agent = Agent(llm=llm, tools=tools, agent_context=AgentContext(load_user_skills=False, load_public_skills=False, load_project_skills=False, load_memory=False), **agent_tool_kwargs())
+conv_ref = {{}}
+def _on_ev(ev):
+    if type(ev).__name__ == "ObservationEvent":
+        conv_ref["c"].pause()
+c = Conversation(agent=agent, workspace={str(oh_ws)!r}, persistence_dir={str(persist)!r}, conversation_id=uuid.UUID({conv_id!r}), callbacks=[_on_ev], delete_on_close=False, visualizer=None)
+conv_ref["c"] = c
+c.send_message("Start")
+c.run()
+c.close()
+"""
+    p1 = subprocess.run([sys.executable, "-c", phase1_code], capture_output=True, text=True, check=False)
+    assert p1.returncode == 0, p1.stderr
+
+    phase2_code = f"""
+import uuid
+from backend.harness.oh.tools import agent_tool_kwargs, build_openhands_tools, ensure_isolated_home
+from backend.harness.policy.engine import PolicyEngine, load_policy
+from backend.harness.tools.read import ReadTool
+from backend.harness.tools.registry import ToolRegistry
+
+ensure_isolated_home()
+from openhands.sdk import Agent, AgentContext, Conversation
+from openhands.sdk.llm import Message, TextContent
+from openhands.sdk.testing import TestLLM
+
+reg = ToolRegistry()
+reg.register(ReadTool())
+policy = PolicyEngine(load_policy({str(policy_path)!r}))
+tools, _ = build_openhands_tools(reg, workspace={str(ws)!r}, agent_name="developer", policy=policy, run_id={run_id!r})
+llm = TestLLM.from_messages([Message(role="assistant", content=[TextContent(text="Resumed!")])])
+agent = Agent(llm=llm, tools=tools, agent_context=AgentContext(load_user_skills=False, load_public_skills=False, load_project_skills=False, load_memory=False), **agent_tool_kwargs())
+c = Conversation(agent=agent, workspace={str(oh_ws)!r}, persistence_dir={str(persist)!r}, conversation_id=uuid.UUID({conv_id!r}), delete_on_close=False, visualizer=None)
+c.send_message("Continue")
+c.run()
+obs_texts = [getattr(getattr(e, "observation", None), "text", "") for e in c.state.events if type(e).__name__ == "ObservationEvent"]
+c.close()
+assert any("from_phase1" in t for t in obs_texts), obs_texts
+"""
+    p2 = subprocess.run([sys.executable, "-c", phase2_code], capture_output=True, text=True, check=False)
+    assert p2.returncode == 0, p2.stderr
