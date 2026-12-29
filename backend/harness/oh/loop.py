@@ -156,11 +156,9 @@ def _finalize_result(
     changed_files = list(result.changed_files)
     tampered_protected: list[str] = []
     try:
-        all_changed = git_workspace.changed_files()
-        tampered_protected = git_workspace.protected_changes(
-            protected_paths, changed_files=all_changed
-        )
-        changed_files = [p for p in all_changed if p not in tampered_protected]
+        tampered_protected = git_workspace.touched_protected_paths(protected_paths)
+        diff = git_workspace.diff()
+        changed_files = [p for p in diff.changed_files if p not in tampered_protected]
     except GitWorkspaceError as exc:
         bridge.emit(
             EventKind.ERROR,
