@@ -261,6 +261,70 @@ class GitWorkspace:
             _owns_parent_temp_dir=owns_temp,
         )
 
+    @classmethod
+    def reopen(
+        cls,
+        repo_path: str | Path,
+        run_id: str,
+        *,
+        worktree_dir: str | Path,
+        base_commit: str | None = None,
+        prefix: str = "run/",
+    ) -> GitWorkspace:
+        """Reopen an existing run worktree with its original `base_commit`."""
+        safe_run_id = validate_run_id(run_id)
+        if not prefix or prefix.startswith("-") or ".." in prefix or "\\" in prefix:
+            raise ValueError(f"Invalid branch prefix: {prefix!r}")
+
+        repo_root = Path(repo_path).resolve()
+        if not repo_root.is_dir():
+            raise GitWorkspaceError(f"Repository path does not exist: {repo_root}")
+
+        wt_path = Path(worktree_dir).resolve()
+        if not wt_path.is_dir():
+            raise GitWorkspaceError(f"Worktree path does not exist: {wt_path}")
+
+        repo_git_dir = _resolve_repo_git_dir(repo_root)
+        dot_git = wt_path / ".git"
+        if dot_git.is_symlink() or not dot_git.is_file():
+            raise GitWorkspaceError(f"Invalid worktree .git pointer: {dot_git}")
+        wt_git_dir = _parse_worktree_gitdir(dot_git)
+        if wt_git_dir is None or not wt_git_dir.is_dir():
+            raise GitWorkspaceError(f"Invalid worktree gitdir in {dot_git}")
+
+        expected_branch = f"{prefix}{safe_run_id}"
+        actual_branch = _run_git(
+            ["rev-parse", "--abbrev-ref", "HEAD"],
+            cwd=wt_path,
+        ).stdout.strip()
+        if actual_branch != expected_branch:
+            raise GitWorkspaceError(
+                f"Worktree branch mismatch: expected '{expected_branch}', got '{actual_branch}'"
+            )
+
+        if base_commit is not None:
+            ref = base_commit.strip()
+            if not ref or ref.startswith("-") or any(ch in _REF_FORBIDDEN_CHARS for ch in ref):
+                raise ValueError(f"Invalid base_commit '{base_commit}'")
+            resolved_base = _run_git(
+                [f"--git-dir={repo_git_dir}", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+            ).stdout.strip()
+        else:
+            resolved_base = _run_git(
+                [f"--git-dir={repo_git_dir}", "rev-parse", "--verify", "HEAD^{commit}"],
+                cwd=wt_path,
+            ).stdout.strip()
+
+        return cls(
+            repo_path=repo_root,
+            repo_git_dir=repo_git_dir,
+            worktree_path=wt_path,
+            worktree_git_dir=wt_git_dir,
+            branch=expected_branch,
+            base_commit=resolved_base,
+            _owns_parent_temp_dir=None,
+        )
+
     def _verify_worktree_git_pointer(self) -> None:
         dot_git = self.worktree_path / ".git"
         if not dot_git.exists():

@@ -93,6 +93,20 @@ def _load_system_prompt(config: AgentConfig) -> str:
     return f"Agent: {config.name}"
 
 
+def _state_snapshot(state: LoopState, now_s: float) -> dict[str, Any]:
+    return {
+        "steps": state.steps,
+        "total_tokens": state.total_tokens,
+        "elapsed_s": max(0.0, now_s - state.started_at - state.paused_seconds),
+        "paused_seconds": state.paused_seconds,
+        "nudges": state.nudges,
+        "consecutive_nudges": state.consecutive_nudges,
+        "failed_finishes": state.failed_finishes,
+        "consecutive_same_error": state.consecutive_same_error,
+        "last_error": state.last_error,
+    }
+
+
 def _emit(events: Any, kind: str, data: dict[str, Any]) -> None:
     if events is None:
         return
@@ -314,6 +328,7 @@ def _evaluate_finish(
     git_workspace: GitWorkspace | None = None,
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS,
     project_id: str = "",
+    clock: Callable[[], float] = time.monotonic,
 ) -> RunResult | None:
     if git_workspace is not None:
         try:
@@ -358,6 +373,8 @@ def _evaluate_finish(
                 {
                     "stage": "finish_validation",
                     "error": trim_output(msg, head_chars=400, tail_chars=400),
+                    "message": msg,
+                    "loop_state": _state_snapshot(state, clock()),
                 },
             )
             return None
@@ -378,6 +395,8 @@ def _evaluate_finish(
                 {
                     "stage": "finish_checks",
                     "error": trim_output(msg, head_chars=400, tail_chars=400),
+                    "message": msg,
+                    "loop_state": _state_snapshot(state, clock()),
                 },
             )
             return None
@@ -408,6 +427,7 @@ def _handle_reply_tools(
     git_workspace: GitWorkspace | None = None,
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS,
     project_id: str = "",
+    clock: Callable[[], float] = time.monotonic,
 ) -> RunResult | None:
     if reply.text or reply.tool_calls:
         assistant_msg: dict[str, Any] = {
@@ -556,6 +576,7 @@ def _handle_reply_tools(
                     git_workspace=git_workspace,
                     protected_paths=protected_paths,
                     project_id=project_id,
+                    clock=clock,
                 )
                 if done is not None:
                     if done.status == "done":
@@ -568,7 +589,19 @@ def _handle_reply_tools(
                     return done
             else:
                 state.failed_finishes += 1
-                state.record_error(f"finish: {result.output}")
+                err_msg = f"finish: {result.output}"
+                state.record_error(err_msg)
+                _emit(
+                    ctx.events,
+                    "error",
+                    {
+                        "stage": "finish_validation",
+                        "step": state.steps,
+                        "error": trim_output(err_msg, head_chars=400, tail_chars=400),
+                        "message": err_msg,
+                        "loop_state": _state_snapshot(state, clock()),
+                    },
+                )
             continue
 
         sig = json.dumps(
@@ -608,6 +641,7 @@ def _handle_reply_tools(
                 "commit": commit_sha,
                 "log_position": getattr(ctx.events, "position", None),
                 "changed_files": list(state.changed_files),
+                "loop_state": _state_snapshot(state, time.monotonic()),
             },
         )
     return None
@@ -779,15 +813,18 @@ def run_agent(
 
     schemas = _tool_schemas(ctx.tools, config.tools)
     if initial_state is None:
+        session_data: dict[str, Any] = {
+            "step": 0,
+            "agent": config.name,
+            "model": config.model,
+            "run_id": resolved_run_id,
+        }
+        if git_workspace is not None:
+            session_data["base_commit"] = git_workspace.base_commit
         _emit(
             ctx.events,
             "session_started",
-            {
-                "step": 0,
-                "agent": config.name,
-                "model": config.model,
-                "run_id": resolved_run_id,
-            },
+            session_data,
         )
     else:
         _emit(
@@ -886,6 +923,7 @@ def run_agent(
             "output_tokens": reply.usage.output_tokens,
             "cost_usd": reply.usage.cost_usd,
             "reply": reply_payload,
+            "loop_state": _state_snapshot(state, clock()),
         }
         if rejected:
             model_event["rejected"] = True
@@ -919,6 +957,16 @@ def run_agent(
             state.consecutive_nudges += 1
             state.record_error(reason)
             state.messages.append({"role": "user", "content": NUDGE_MESSAGE})
+            _emit(
+                ctx.events,
+                "error",
+                {
+                    "stage": "nudge",
+                    "step": state.steps,
+                    "message": NUDGE_MESSAGE,
+                    "loop_state": _state_snapshot(state, clock()),
+                },
+            )
             continue
 
         if not reply.tool_calls:
@@ -949,6 +997,16 @@ def run_agent(
             if state.consecutive_nudges > 2:
                 state.record_error("No tool call after 2 nudges")
             state.messages.append({"role": "user", "content": NUDGE_MESSAGE})
+            _emit(
+                ctx.events,
+                "error",
+                {
+                    "stage": "nudge",
+                    "step": state.steps,
+                    "message": NUDGE_MESSAGE,
+                    "loop_state": _state_snapshot(state, clock()),
+                },
+            )
             continue
 
         state.consecutive_nudges = 0
@@ -964,6 +1022,7 @@ def run_agent(
             git_workspace=git_workspace,
             protected_paths=protected_paths,
             project_id=project_id,
+            clock=clock,
         )
         if done_result is not None:
             return _finalize_result(
