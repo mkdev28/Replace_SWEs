@@ -201,6 +201,11 @@ def rebuild_loop_state(
         seen_call_ids=seen_call_ids,
         changed_files=changed_files,
         paused_seconds=paused_seconds,
+        total_cost_usd=max(
+            getattr(rebuilt, "cost_usd", 0.0),
+            float(latest_snap.get("total_cost_usd", 0.0) or 0.0),
+        ),
+        budget_warned=bool(latest_snap.get("budget_warned", False)),
     )
 
 

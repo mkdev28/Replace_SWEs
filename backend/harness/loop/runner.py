@@ -9,12 +9,17 @@ from pydantic import BaseModel, ValidationError
 
 from backend.harness.approvals import ApprovalManager, ApprovalPending
 from backend.harness.context.trim import trim_output
-from backend.harness.loop.limits import check_limits, remaining_max_tokens
+from backend.harness.loop.limits import (
+    check_budget_warning,
+    check_limits,
+    remaining_max_tokens,
+)
 from backend.harness.loop.state import LoopState
 from backend.harness.sandbox.docker_sandbox import DEFAULT_PROTECTED_PATHS
 from backend.harness.sandbox.git_workspace import GitWorkspace, GitWorkspaceError
 from backend.harness.tools.dispatcher import Dispatcher
 from backend.harness.tools.registry import ToolRegistry
+from backend.harness.usage import CostMeter, PriceTable
 from backend.schemas.config import AgentConfig
 from backend.schemas.model import ModelReply, ToolCall
 from backend.schemas.run import RunContext, RunResult
@@ -104,6 +109,8 @@ def _state_snapshot(state: LoopState, now_s: float) -> dict[str, Any]:
         "failed_finishes": state.failed_finishes,
         "consecutive_same_error": state.consecutive_same_error,
         "last_error": state.last_error,
+        "total_cost_usd": state.total_cost_usd,
+        "budget_warned": state.budget_warned,
     }
 
 
@@ -754,6 +761,7 @@ def run_agent(
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS,
     project_id: str = "",
     initial_state: LoopState | None = None,
+    prices: PriceTable | None = None,
 ) -> RunResult:
     """Execute the bounded H5.1 agent loop against an injected RunContext."""
     if initial_state is None:
@@ -792,6 +800,16 @@ def run_agent(
                 {"role": "user", "content": _format_task_message(config, inputs)},
             ],
         )
+
+    meter: CostMeter | None = None
+    if prices is not None and config.model in prices.models:
+        meter = CostMeter(
+            prices,
+            token_cap=config.limits.token_cap,
+            cost_cap_usd=config.limits.cost_cap_usd,
+        )
+        meter.total_input_tokens = state.total_tokens
+        meter.total_cost_usd = state.total_cost_usd
     if git_workspace is not None:
         wt_resolved = git_workspace.worktree_path.resolve()
         ws_resolved = Path(workspace).resolve()
@@ -911,6 +929,12 @@ def run_agent(
         if hasattr(ctx.model, "pop_paused_seconds"):
             state.paused_seconds += float(ctx.model.pop_paused_seconds())
         state.record_usage(reply.usage)
+        call_cost_usd = reply.usage.cost_usd
+        if meter is not None:
+            breakdown = meter.record(reply.usage, config.model)
+            if reply.usage.cost_usd == 0.0 and breakdown.cost_usd > 0.0:
+                state.total_cost_usd += breakdown.cost_usd
+                call_cost_usd = breakdown.cost_usd
         rejected = _is_rejected_reply(reply)
         reply_payload = reply.model_dump(mode="json")
         if reply_payload.get("tool_calls"):
@@ -926,7 +950,7 @@ def run_agent(
             "model": config.model,
             "input_tokens": reply.usage.input_tokens,
             "output_tokens": reply.usage.output_tokens,
-            "cost_usd": reply.usage.cost_usd,
+            "cost_usd": call_cost_usd,
             "reply": reply_payload,
             "loop_state": _state_snapshot(state, clock()),
         }
@@ -946,6 +970,11 @@ def run_agent(
                 for tc in reply.tool_calls
             ]
         _emit(ctx.events, "model_call", model_event)
+
+        warn_payload = check_budget_warning(state, config.limits)
+        if warn_payload is not None:
+            state.budget_warned = True
+            _emit(ctx.events, "budget_warning", warn_payload)
 
         if rejected:
             reason = f"Provider rejected response ({reply.stop_reason or 'rejected'})"
