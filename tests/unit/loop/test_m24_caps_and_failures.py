@@ -262,3 +262,188 @@ def test_resume_preserves_total_cost_usd_and_budget_warned(tmp_path: Path) -> No
     assert res.status == "blocked"
     assert "cost_cap_usd" in res.reason
     assert [k for k, _ in resumed_events if k == "budget_warning"] == []
+
+
+def test_model_error_routing_server_rate_limit_blocked_others_failed(tmp_path: Path) -> None:
+    from backend.harness.adapters.openai_compat import (
+        AdapterError,
+        RateLimitError,
+        ServerError,
+    )
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    reg = ToolRegistry()
+    reg.register(ReadTool())
+    reg.register(FinishTool())
+
+    class _RaisingModel:
+        def __init__(self, exc: Exception) -> None:
+            self._exc = exc
+
+        def call(self, *args: Any, **kwargs: Any) -> ModelReply:
+            raise self._exc
+
+    for exc in (RateLimitError("429"), ServerError("502")):
+        res = run_agent(
+            make_config(tools=["read", "finish"]),
+            TaskInput(),
+            RunContext(model=_RaisingModel(exc), tools=reg, policy=FakePolicy()),
+            workspace=str(ws),
+        )
+        assert res.status == "blocked"
+
+    res_fail = run_agent(
+        make_config(tools=["read", "finish"]),
+        TaskInput(),
+        RunContext(model=_RaisingModel(AdapterError("bad request")), tools=reg, policy=FakePolicy()),
+        workspace=str(ws),
+    )
+    assert res_fail.status == "failed"
+
+
+def test_context_too_long_trims_and_retries_once_else_blocks(tmp_path: Path) -> None:
+    from backend.harness.adapters.openai_compat import ContextTooLongError
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "big.txt").write_text("X" * 500, encoding="utf-8")
+    reg = ToolRegistry()
+    reg.register(ReadTool())
+    reg.register(FinishTool())
+
+    # Case 1: has trimmable tool output -> force trims, retries once, finishes done
+    class _TrimThenFinishModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def call(self, messages: list[dict[str, Any]], *args: Any, **kwargs: Any) -> ModelReply:
+            self.calls += 1
+            if self.calls == 1:
+                return ModelReply(
+                    tool_calls=[ToolCall(id="c1", name="read", args={"path": "big.txt"})],
+                    usage=Usage(input_tokens=10, output_tokens=5),
+                    stop_reason="tool_calls",
+                )
+            if self.calls == 2:
+                raise ContextTooLongError("too long")
+            return ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c2",
+                        name="finish",
+                        args={"run_id": "r1", "task_id": "t1", "status": "done", "summary": "trimmed ok"},
+                    )
+                ],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            )
+
+    res_ok = run_agent(
+        make_config(tools=["read", "finish"]),
+        TaskInput(),
+        RunContext(model=_TrimThenFinishModel(), tools=reg, policy=FakePolicy()),
+        workspace=str(ws),
+    )
+    assert res_ok.status == "done"
+
+    # Case 2: nothing trimmable on step 1 -> blocks immediately without retrying
+    class _UntrimmableModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def call(self, *args: Any, **kwargs: Any) -> ModelReply:
+            self.calls += 1
+            raise ContextTooLongError("too long")
+
+    m2 = _UntrimmableModel()
+    res_blk = run_agent(
+        make_config(tools=["read", "finish"]),
+        TaskInput(),
+        RunContext(model=m2, tools=reg, policy=FakePolicy()),
+        workspace=str(ws),
+    )
+    assert res_blk.status == "blocked"
+    assert "context_too_long" in res_blk.reason
+    assert m2.calls == 1
+
+
+def test_malformed_tool_call_records_failed_step_and_replays_on_resume(
+    tmp_path: Path,
+) -> None:
+    from backend.harness.adapters.openai_compat import MalformedToolCallError
+    from backend.harness.events.jsonl import JsonlEventLogger
+    from backend.harness.loop.resume import resume_run
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    reg = ToolRegistry()
+    reg.register(ReadTool())
+    reg.register(FinishTool())
+    cfg = make_config(tools=["read", "finish"])
+    log_path = tmp_path / "malformed.jsonl"
+    logger = JsonlEventLogger(log_path, run_id="run_malformed")
+
+    class _MalformedOnceModel:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def call(self, *args: Any, **kwargs: Any) -> ModelReply:
+            self.calls += 1
+            if self.calls == 1:
+                raise MalformedToolCallError("bad json")
+            return ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c_fin",
+                        name="finish",
+                        args={"run_id": "run_malformed", "task_id": "t1", "status": "done", "summary": "recovered"},
+                    )
+                ],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            )
+
+    # First run: step 1 raises MalformedToolCallError, step 2 recovers and finishes
+    res = run_agent(
+        cfg,
+        TaskInput(),
+        RunContext(model=_MalformedOnceModel(), tools=reg, policy=FakePolicy(), events=logger),
+        workspace=str(ws),
+        run_id="run_malformed",
+    )
+    assert res.status == "done"
+
+    # Now truncate log right after the malformed_tool_call error (simulating crash before step 2)
+    lines = log_path.read_text(encoding="utf-8").splitlines()
+    err_idx = next(i for i, ln in enumerate(lines) if '"malformed_tool_call"' in ln)
+    crash_log = tmp_path / "crash.jsonl"
+    crash_log.write_text("\n".join(lines[: err_idx + 1]) + "\n", encoding="utf-8")
+
+    fake_resume = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="c_fin2",
+                        name="finish",
+                        args={"run_id": "run_malformed", "task_id": "t1", "status": "done", "summary": "resumed ok"},
+                    )
+                ],
+                usage=Usage(input_tokens=10, output_tokens=5),
+                stop_reason="tool_calls",
+            )
+        ]
+    )
+    res2 = resume_run(
+        crash_log,
+        cfg,
+        TaskInput(),
+        RunContext(model=fake_resume, tools=reg, policy=FakePolicy()),
+        workspace=str(ws),
+    )
+    assert res2.status == "done"
+    assert any(
+        "Malformed tool call: bad json" in str(m.get("content", ""))
+        for m in fake_resume.calls[0].messages
+    )

@@ -26,7 +26,9 @@ from backend.schemas.run import RunResult
 from backend.schemas.state import RunState
 
 _FILE_MUTATING_TOOLS = frozenset({"write", "edit"})
-_REPLAYED_ERROR_STAGES = frozenset({"nudge", "finish_validation", "finish_checks"})
+_REPLAYED_ERROR_STAGES = frozenset(
+    {"nudge", "finish_validation", "finish_checks", "malformed_tool_call"}
+)
 
 
 class ResumeError(RuntimeError):

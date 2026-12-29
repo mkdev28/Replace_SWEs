@@ -7,8 +7,14 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from backend.harness.adapters.openai_compat import (
+    ContextTooLongError,
+    MalformedToolCallError,
+    RateLimitError,
+    ServerError,
+)
 from backend.harness.approvals import ApprovalManager, ApprovalPending
-from backend.harness.context.trim import trim_output
+from backend.harness.context.trim import trim_output, trim_tool_history
 from backend.harness.loop.limits import (
     check_budget_warning,
     check_limits,
@@ -915,6 +921,89 @@ def run_agent(
                 model=config.model,
                 max_tokens=effective_max_tokens,
             )
+        except ContextTooLongError as exc:
+            if hasattr(ctx.model, "pop_paused_seconds"):
+                state.paused_seconds += float(ctx.model.pop_paused_seconds())
+            compacted, trimmed_count = trim_tool_history(
+                state.messages,
+                schemas,
+                threshold_tokens=None,
+                keep_recent_tool_calls=0,
+                force=True,
+            )
+            if trimmed_count <= 0:
+                return _finalize_result(
+                    _blocked(state, f"context_too_long: {exc}"),
+                    state,
+                    ctx,
+                    git_workspace,
+                    protected_paths,
+                    project_id,
+                )
+            state.messages = compacted
+            _emit(
+                ctx.events,
+                "checkpoint",
+                {"stage": "compact", "trimmed_count": trimmed_count, "step": state.steps},
+            )
+            try:
+                reply = ctx.model.call(
+                    state.messages,
+                    schemas,
+                    model=config.model,
+                    max_tokens=effective_max_tokens,
+                )
+            except (ContextTooLongError, RateLimitError, ServerError) as retry_exc:
+                if hasattr(ctx.model, "pop_paused_seconds"):
+                    state.paused_seconds += float(ctx.model.pop_paused_seconds())
+                return _finalize_result(
+                    _blocked(state, f"Model call suspended: {retry_exc}"),
+                    state,
+                    ctx,
+                    git_workspace,
+                    protected_paths,
+                    project_id,
+                )
+            except Exception as retry_exc:  # noqa: BLE001 - fatal model boundary
+                if hasattr(ctx.model, "pop_paused_seconds"):
+                    state.paused_seconds += float(ctx.model.pop_paused_seconds())
+                return _finalize_result(
+                    _failed(state, f"Model call failed: {retry_exc}"),
+                    state,
+                    ctx,
+                    git_workspace,
+                    protected_paths,
+                    project_id,
+                )
+        except (RateLimitError, ServerError) as exc:
+            if hasattr(ctx.model, "pop_paused_seconds"):
+                state.paused_seconds += float(ctx.model.pop_paused_seconds())
+            return _finalize_result(
+                _blocked(state, f"Model call suspended: {exc}"),
+                state,
+                ctx,
+                git_workspace,
+                protected_paths,
+                project_id,
+            )
+        except MalformedToolCallError as exc:
+            if hasattr(ctx.model, "pop_paused_seconds"):
+                state.paused_seconds += float(ctx.model.pop_paused_seconds())
+            err_msg = f"Malformed tool call: {exc}. Respond with valid JSON arguments."
+            state.record_error(f"malformed_tool_call: {exc}")
+            state.messages.append({"role": "user", "content": err_msg})
+            _emit(
+                ctx.events,
+                "error",
+                {
+                    "step": state.steps,
+                    "stage": "malformed_tool_call",
+                    "error": str(exc),
+                    "message": err_msg,
+                    "loop_state": _state_snapshot(state, clock()),
+                },
+            )
+            continue
         except Exception as exc:  # noqa: BLE001 - fatal model boundary
             if hasattr(ctx.model, "pop_paused_seconds"):
                 state.paused_seconds += float(ctx.model.pop_paused_seconds())
