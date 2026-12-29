@@ -26,6 +26,19 @@ class JsonlEventLogger:
         self.project_id = project_id
         self._now_fn = now_fn
         self._current_step = 0
+        if self.path.exists():
+            self._position = sum(
+                1
+                for line in self.path.read_text(encoding="utf-8").splitlines()
+                if line.strip()
+            )
+        else:
+            self._position = 0
+
+    @property
+    def position(self) -> int:
+        """Number of events written to the log so far."""
+        return self._position
 
     def emit(
         self,
@@ -52,6 +65,7 @@ class JsonlEventLogger:
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(event.model_dump_json() + "\n")
             fh.flush()
+        self._position += 1
         return event
 
 

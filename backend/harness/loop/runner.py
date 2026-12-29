@@ -428,6 +428,7 @@ def _handle_reply_tools(
             ]
         state.messages.append(assistant_msg)
 
+    step_changed = False
     for call in reply.tool_calls:
         if call.id in state.seen_call_ids:
             state.messages.append(
@@ -504,6 +505,7 @@ def _handle_reply_tools(
                 return _failed(state, f"Tool '{call.name}' crashed: {exc}")
 
         if result.ok and call.name in {"write", "edit"}:
+            step_changed = True
             changed_path = call.args.get("path")
             if isinstance(changed_path, str) and changed_path and changed_path not in state.changed_files:
                 state.changed_files.append(changed_path)
@@ -594,6 +596,20 @@ def _handle_reply_tools(
             state.clear_error()
         else:
             state.record_error(f"{call.name}: {result.output}")
+
+    if step_changed and git_workspace is not None:
+        commit_sha = git_workspace.commit(f"checkpoint step {state.steps}")
+        _emit(
+            ctx.events,
+            "checkpoint",
+            {
+                "stage": "step_checkpoint",
+                "step": state.steps,
+                "commit": commit_sha,
+                "log_position": getattr(ctx.events, "position", None),
+                "changed_files": list(state.changed_files),
+            },
+        )
     return None
 
 
@@ -698,38 +714,45 @@ def run_agent(
     git_workspace: GitWorkspace | None = None,
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS,
     project_id: str = "",
+    initial_state: LoopState | None = None,
 ) -> RunResult:
     """Execute the bounded H5.1 agent loop against an injected RunContext."""
-    from backend.harness.oh.loop import load_harness_loop_mode, run_agent_openhands
+    if initial_state is None:
+        from backend.harness.oh.loop import load_harness_loop_mode, run_agent_openhands
 
-    if load_harness_loop_mode() == "openhands":
-        return run_agent_openhands(
-            config,
-            inputs,
-            ctx,
-            workspace=workspace,
-            check_runner=check_runner,
-            output_models=output_models,
-            clock=clock,
-            max_tokens=max_tokens,
-            min_call_tokens=min_call_tokens,
-            no_progress_threshold=no_progress_threshold,
-            run_id=run_id,
-            git_workspace=git_workspace,
-            protected_paths=protected_paths,
-            project_id=project_id,
+        if load_harness_loop_mode() == "openhands":
+            return run_agent_openhands(
+                config,
+                inputs,
+                ctx,
+                workspace=workspace,
+                check_runner=check_runner,
+                output_models=output_models,
+                clock=clock,
+                max_tokens=max_tokens,
+                min_call_tokens=min_call_tokens,
+                no_progress_threshold=no_progress_threshold,
+                run_id=run_id,
+                git_workspace=git_workspace,
+                protected_paths=protected_paths,
+                project_id=project_id,
+            )
+
+    if initial_state is not None:
+        state = initial_state
+        resolved_run_id = state.run_id
+    else:
+        resolved_run_id = run_id or f"run_{uuid.uuid4().hex[:8]}"
+        task_id = str(getattr(inputs, "task_id", ""))
+        state = LoopState(
+            run_id=resolved_run_id,
+            task_id=task_id,
+            started_at=clock(),
+            messages=[
+                {"role": "system", "content": _load_system_prompt(config)},
+                {"role": "user", "content": _format_task_message(config, inputs)},
+            ],
         )
-    resolved_run_id = run_id or f"run_{uuid.uuid4().hex[:8]}"
-    task_id = str(getattr(inputs, "task_id", ""))
-    state = LoopState(
-        run_id=resolved_run_id,
-        task_id=task_id,
-        started_at=clock(),
-        messages=[
-            {"role": "system", "content": _load_system_prompt(config)},
-            {"role": "user", "content": _format_task_message(config, inputs)},
-        ],
-    )
     if git_workspace is not None:
         wt_resolved = git_workspace.worktree_path.resolve()
         ws_resolved = Path(workspace).resolve()
@@ -755,16 +778,27 @@ def run_agent(
                 )
 
     schemas = _tool_schemas(ctx.tools, config.tools)
-    _emit(
-        ctx.events,
-        "session_started",
-        {
-            "step": 0,
-            "agent": config.name,
-            "model": config.model,
-            "run_id": resolved_run_id,
-        },
-    )
+    if initial_state is None:
+        _emit(
+            ctx.events,
+            "session_started",
+            {
+                "step": 0,
+                "agent": config.name,
+                "model": config.model,
+                "run_id": resolved_run_id,
+            },
+        )
+    else:
+        _emit(
+            ctx.events,
+            "checkpoint",
+            {
+                "stage": "resume",
+                "step": state.steps,
+                "run_id": resolved_run_id,
+            },
+        )
 
     while True:
         if hasattr(ctx.model, "pop_paused_seconds"):
