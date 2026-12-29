@@ -25,9 +25,47 @@ from backend.schemas.model import ModelReply
 from backend.schemas.run import RunResult
 from backend.schemas.state import RunState
 
+_FILE_MUTATING_TOOLS = frozenset({"write", "edit"})
+_REPLAYED_ERROR_STAGES = frozenset({"nudge", "finish_validation", "finish_checks"})
+
 
 class ResumeError(RuntimeError):
     """Raised when a run cannot be resumed from its event log."""
+
+
+def _events_for_restored_workspace(
+    events: Sequence[Event],
+    *,
+    has_git_workspace: bool,
+) -> list[Event]:
+    """Return only events whose workspace effects survive the checkpoint/base restore."""
+    if not has_git_workspace:
+        return list(events)
+
+    last_cp_idx: int | None = None
+    for idx, ev in enumerate(events):
+        if ev.kind == EventKind.CHECKPOINT and ev.data.get("stage") == "step_checkpoint":
+            last_cp_idx = idx
+
+    if last_cp_idx is not None:
+        return list(events[: last_cp_idx + 1])
+
+    # Restored to base_commit (no checkpoint): drop any turn that mutated files and everything after.
+    first_mutation_model_idx: int | None = None
+    last_model_idx: int | None = None
+    for idx, ev in enumerate(events):
+        if ev.kind == EventKind.MODEL_CALL:
+            last_model_idx = idx
+        elif (
+            ev.kind in {EventKind.TOOL_CALL, EventKind.TOOL_RESULT}
+            and (ev.data.get("name") in _FILE_MUTATING_TOOLS or ev.data.get("call") in _FILE_MUTATING_TOOLS)
+        ):
+            first_mutation_model_idx = last_model_idx if last_model_idx is not None else idx
+            break
+
+    if first_mutation_model_idx is not None:
+        return list(events[:first_mutation_model_idx])
+    return list(events)
 
 
 def _rebuild_messages(
@@ -91,6 +129,11 @@ def _rebuild_messages(
                         "content": trim_output(str(ev.data.get("output", ""))),
                     }
                 )
+        elif ev.kind == EventKind.ERROR and ev.data.get("stage") in _REPLAYED_ERROR_STAGES:
+            _flush_pending()
+            msg = ev.data.get("message")
+            if isinstance(msg, str) and msg:
+                messages.append({"role": "user", "content": msg})
 
     _flush_pending()
     return messages
@@ -102,14 +145,27 @@ def rebuild_loop_state(
     inputs: Any,
     *,
     clock: Callable[[], float] = time.monotonic,
+    has_git_workspace: bool = True,
 ) -> LoopState:
     """Reconstruct `LoopState` from an event log for `resume_run`."""
     rebuilt = rebuild_run_state(events)
     if not rebuilt.run_id:
         raise ResumeError("Cannot rebuild loop state: missing run_id in event log.")
 
-    seen_call_ids: set[str] = set()
+    # Restore limit counters and elapsed time across the entire logged run (even post-checkpoint).
+    latest_snap: dict[str, Any] = {}
     for ev in events:
+        snap = ev.data.get("loop_state")
+        if isinstance(snap, dict):
+            latest_snap = snap
+
+    history_events = _events_for_restored_workspace(
+        events,
+        has_git_workspace=has_git_workspace,
+    )
+
+    seen_call_ids: set[str] = set()
+    for ev in history_events:
         if ev.kind == EventKind.TOOL_CALL:
             cid = ev.data.get("id")
             if isinstance(cid, str) and cid:
@@ -121,16 +177,30 @@ def rebuild_loop_state(
             str(p) for p in rebuilt.last_checkpoint["changed_files"] if isinstance(p, str)
         ]
 
+    steps = max(rebuilt.step, int(latest_snap.get("steps", 0) or 0))
+    total_tokens = max(
+        rebuilt.input_tokens + rebuilt.output_tokens,
+        int(latest_snap.get("total_tokens", 0) or 0),
+    )
+    elapsed_s = float(latest_snap.get("elapsed_s", 0.0) or 0.0)
+    paused_seconds = float(latest_snap.get("paused_seconds", 0.0) or 0.0)
+    now = clock()
+
     return LoopState(
         run_id=rebuilt.run_id,
         task_id=str(getattr(inputs, "task_id", "")),
-        started_at=clock(),
-        messages=_rebuild_messages(events, config, inputs),
-        steps=rebuilt.step,
-        total_tokens=rebuilt.input_tokens + rebuilt.output_tokens,
+        started_at=now - elapsed_s - paused_seconds,
+        messages=_rebuild_messages(history_events, config, inputs),
+        steps=steps,
+        total_tokens=total_tokens,
+        nudges=int(latest_snap.get("nudges", 0) or 0),
+        consecutive_nudges=int(latest_snap.get("consecutive_nudges", 0) or 0),
+        failed_finishes=int(latest_snap.get("failed_finishes", 0) or 0),
+        last_error=latest_snap.get("last_error", rebuilt.last_error),
+        consecutive_same_error=int(latest_snap.get("consecutive_same_error", 0) or 0),
         seen_call_ids=seen_call_ids,
         changed_files=changed_files,
-        last_error=rebuilt.last_error,
+        paused_seconds=paused_seconds,
     )
 
 
@@ -151,7 +221,7 @@ def resume_run(
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS,
     project_id: str = "",
 ) -> RunResult:
-    """Rebuild state from `log_path`, restore last Git checkpoint, and continue `run_agent`."""
+    """Rebuild state from `log_path`, restore last checkpoint or base_commit, and continue."""
     events = read_events(log_path)
     if not events:
         raise ResumeError(f"Cannot resume: event log is empty or missing at {log_path}.")
@@ -160,14 +230,22 @@ def resume_run(
     if rebuilt.state in {RunState.COMPLETED, RunState.FAILED, RunState.CANCELLED}:
         raise ResumeError(f"Cannot resume run in terminal state '{rebuilt.state}'.")
 
-    if (
-        git_workspace is not None
-        and rebuilt.last_checkpoint is not None
-        and isinstance(rebuilt.last_checkpoint.get("commit"), str)
-    ):
-        git_workspace.restore(rebuilt.last_checkpoint["commit"])
+    if git_workspace is not None:
+        if (
+            rebuilt.last_checkpoint is not None
+            and isinstance(rebuilt.last_checkpoint.get("commit"), str)
+        ):
+            git_workspace.restore(rebuilt.last_checkpoint["commit"])
+        else:
+            git_workspace.restore(git_workspace.base_commit)
 
-    state = rebuild_loop_state(events, config, inputs, clock=clock)
+    state = rebuild_loop_state(
+        events,
+        config,
+        inputs,
+        clock=clock,
+        has_git_workspace=git_workspace is not None,
+    )
     return run_agent(
         config,
         inputs,

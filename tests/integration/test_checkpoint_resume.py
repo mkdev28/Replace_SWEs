@@ -7,8 +7,8 @@ from pydantic import BaseModel
 
 from backend.harness.adapters.fake import FakeModelAdapter
 from backend.harness.events.jsonl import JsonlEventLogger, read_events
-from backend.harness.loop import ResumeError, resume_run, run_agent
-from backend.harness.loop.runner import RunContext
+from backend.harness.loop import ResumeError, rebuild_loop_state, resume_run, run_agent
+from backend.harness.loop.runner import NUDGE_MESSAGE, RunContext
 from backend.harness.memory.fake import FakeMemoryStore
 from backend.harness.sandbox.git_workspace import GitWorkspace
 from backend.harness.state import rebuild_run_state
@@ -317,3 +317,302 @@ def test_read_events_tolerates_truncated_last_line_only(tmp_path: Path) -> None:
     )
     with pytest.raises(ValueError):
         read_events(bad_path)
+
+
+def test_resume_drops_wiped_tool_results_with_fresh_git_workspace(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    wt_dir = tmp_path / "wt"
+    log_path = tmp_path / "logs" / "events.jsonl"
+
+    cfg = AgentConfig(
+        name="developer",
+        model="fake",
+        prompt="Be helpful.",
+        tools=["write", "finish"],
+        permissions="policies/developer.yaml",
+        limits=Limits(max_steps=6, token_cap=10_000, wall_seconds=60),
+        checks=[],
+        output_model="FinishOutput",
+    )
+    inputs = _TaskInput()
+
+    ws1 = GitWorkspace.create(repo, "run_wipe_1", worktree_dir=wt_dir)
+    orig_base = ws1.base_commit
+    read_files = {(ws1.worktree_path / "app.py").resolve()}
+
+    class _Step2WriteThenCrashAdapter:
+        def __init__(self) -> None:
+            self.n = 0
+
+        def call(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kwargs: Any) -> ModelReply:
+            self.n += 1
+            if self.n == 1:
+                return ModelReply(
+                    text="Step 1",
+                    tool_calls=[ToolCall(id="c1", name="write", args={"path": "app.py", "content": "x = 2\n"})],
+                    usage=Usage(input_tokens=10, output_tokens=5, cost_usd=0.001),
+                    stop_reason="tool_use",
+                )
+            if self.n == 2:
+                # Write a file in step 2; tool_result is logged, then crash on next call before step 2 finishes/checkpoints?
+                # Actually write two tool calls in step 2 or crash right after write tool_result in step 2?
+                # We can trigger crash inside model call 3 (after step 2? no, step 2 would checkpoint if write succeeded).
+                # To simulate crash AFTER tool_result of write but BEFORE checkpoint: raise inside second tool or
+                # simulate a log where step 2 write logged tool_result and crashed before step_checkpoint!
+                return ModelReply(
+                    text="Step 2",
+                    tool_calls=[
+                        ToolCall(id="c2", name="write", args={"path": "wiped.py", "content": "bad = 1\n"}),
+                        ToolCall(id="c3", name="finish", args={"summary": "never"}),
+                    ],
+                    usage=Usage(input_tokens=10, output_tokens=5, cost_usd=0.001),
+                    stop_reason="tool_use",
+                )
+            raise KeyboardInterrupt("crash")
+
+    class _CrashOnFinishCheck:
+        def __call__(self, checks: list[str], sandbox: Any) -> list[Any]:
+            raise KeyboardInterrupt("killed during check before step_checkpoint")
+
+    logger1 = JsonlEventLogger(log_path, run_id="run_wipe_1", project_id="proj")
+    ctx1 = _make_context(_Step2WriteThenCrashAdapter(), logger1, read_files)
+
+    with pytest.raises(KeyboardInterrupt, match="killed during check"):
+        run_agent(
+            cfg,
+            inputs,
+            ctx1,
+            workspace=str(ws1.worktree_path),
+            git_workspace=ws1,
+            check_runner=_CrashOnFinishCheck(),
+            output_models={"FinishOutput": _FinishOutput},
+            run_id="run_wipe_1",
+            project_id="proj",
+        )
+    assert (ws1.worktree_path / "wiped.py").exists()
+
+    # Reopen a fresh GitWorkspace object with original base_commit
+    ws2 = GitWorkspace.reopen(repo, "run_wipe_1", worktree_dir=wt_dir, base_commit=orig_base)
+    seen_messages: list[list[dict[str, Any]]] = []
+
+    class _InspectingFinishAdapter:
+        def call(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kwargs: Any) -> ModelReply:
+            seen_messages.append(list(messages))
+            return ModelReply(
+                text="Done",
+                tool_calls=[ToolCall(id="c4", name="finish", args={"summary": "clean"})],
+                usage=Usage(input_tokens=10, output_tokens=5, cost_usd=0.001),
+                stop_reason="tool_use",
+            )
+
+    try:
+        logger2 = JsonlEventLogger(log_path, run_id="run_wipe_1", project_id="proj")
+        ctx2 = _make_context(_InspectingFinishAdapter(), logger2, read_files)
+        res = resume_run(
+            log_path,
+            cfg,
+            inputs,
+            ctx2,
+            workspace=str(ws2.worktree_path),
+            git_workspace=ws2,
+            output_models={"FinishOutput": _FinishOutput},
+            project_id="proj",
+        )
+        assert res.status == "done"
+        assert not (ws2.worktree_path / "wiped.py").exists()
+        assert (ws2.worktree_path / "app.py").read_text(encoding="utf-8") == "x = 2\n"
+        # Tool result for wiped.py must NOT be in resumed message history
+        history_text = str(seen_messages[0])
+        assert "wiped.py" not in history_text
+        assert "c2" not in history_text
+    finally:
+        ws2.cleanup(force=True)
+
+
+def test_resume_restores_counters_elapsed_time_and_nudge_finish_messages(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    wt_dir = tmp_path / "wt"
+    log_path = tmp_path / "logs" / "events.jsonl"
+
+    cfg = AgentConfig(
+        name="developer",
+        model="fake",
+        prompt="Be helpful.",
+        tools=["write", "finish"],
+        permissions="policies/developer.yaml",
+        limits=Limits(max_steps=10, token_cap=10_000, wall_seconds=60, failed_finishes=3),
+        checks=[],
+        output_model="FinishOutput",
+    )
+    inputs = _TaskInput()
+    now_box = [100.0]
+
+    def fake_clock() -> float:
+        return now_box[0]
+
+    ws1 = GitWorkspace.create(repo, "run_cnt_1", worktree_dir=wt_dir)
+    orig_base = ws1.base_commit
+    read_files = {(ws1.worktree_path / "app.py").resolve()}
+
+    class _NudgeFinishFailCrashAdapter:
+        def __init__(self) -> None:
+            self.n = 0
+
+        def call(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kwargs: Any) -> ModelReply:
+            self.n += 1
+            now_box[0] += 5.0
+            if self.n == 1:
+                # Triggers nudge
+                return ModelReply(text="thinking...", tool_calls=[], usage=Usage(input_tokens=5, output_tokens=2), stop_reason="length")
+            if self.n == 2:
+                # Triggers finish validation failure (missing 'summary')
+                return ModelReply(
+                    text="finishing",
+                    tool_calls=[ToolCall(id="f1", name="finish", args={})],
+                    usage=Usage(input_tokens=5, output_tokens=2),
+                    stop_reason="tool_use",
+                )
+            raise KeyboardInterrupt("kill_after_nudge_and_finish_fail")
+
+    logger1 = JsonlEventLogger(log_path, run_id="run_cnt_1", project_id="proj")
+    ctx1 = _make_context(_NudgeFinishFailCrashAdapter(), logger1, read_files)
+
+    with pytest.raises(KeyboardInterrupt, match="kill_after_nudge_and_finish_fail"):
+        run_agent(
+            cfg,
+            inputs,
+            ctx1,
+            workspace=str(ws1.worktree_path),
+            git_workspace=ws1,
+            output_models={"FinishOutput": _FinishOutput},
+            clock=fake_clock,
+            run_id="run_cnt_1",
+            project_id="proj",
+        )
+
+    ws2 = GitWorkspace.reopen(repo, "run_cnt_1", worktree_dir=wt_dir, base_commit=orig_base)
+    try:
+        events = read_events(log_path)
+        now_box[0] = 500.0
+        rebuilt_loop = rebuild_loop_state(events, cfg, inputs, clock=fake_clock)
+        assert rebuilt_loop.nudges == 1
+        assert rebuilt_loop.failed_finishes == 1
+        assert rebuilt_loop.steps == 2
+        assert (fake_clock() - rebuilt_loop.started_at) >= 10.0
+        msg_contents = [str(m.get("content", "")) for m in rebuilt_loop.messages]
+        assert any(NUDGE_MESSAGE in c for c in msg_contents)
+        assert any("finish:" in c or "finish output validation failed" in c for c in msg_contents)
+
+        logger2 = JsonlEventLogger(log_path, run_id="run_cnt_1", project_id="proj")
+        ctx2 = _make_context(
+            FakeModelAdapter(
+                [
+                    ModelReply(
+                        text="Done",
+                        tool_calls=[ToolCall(id="f2", name="finish", args={"summary": "ok"})],
+                        usage=Usage(input_tokens=5, output_tokens=2),
+                        stop_reason="tool_use",
+                    )
+                ]
+            ),
+            logger2,
+            read_files,
+        )
+        res = resume_run(
+            log_path,
+            cfg,
+            inputs,
+            ctx2,
+            workspace=str(ws2.worktree_path),
+            git_workspace=ws2,
+            output_models={"FinishOutput": _FinishOutput},
+            clock=fake_clock,
+            project_id="proj",
+        )
+        assert res.status == "done"
+    finally:
+        ws2.cleanup(force=True)
+
+
+def test_resume_without_checkpoint_restores_to_base_commit(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _init_git_repo(repo)
+    wt_dir = tmp_path / "wt"
+    log_path = tmp_path / "logs" / "events.jsonl"
+
+    cfg = AgentConfig(
+        name="developer",
+        model="fake",
+        prompt="Be helpful.",
+        tools=["write", "finish"],
+        permissions="policies/developer.yaml",
+        limits=Limits(max_steps=5, token_cap=10_000, wall_seconds=60),
+        checks=[],
+        output_model="FinishOutput",
+    )
+    inputs = _TaskInput()
+
+    ws1 = GitWorkspace.create(repo, "run_nocp_1", worktree_dir=wt_dir)
+    orig_base = ws1.base_commit
+    read_files = {(ws1.worktree_path / "app.py").resolve()}
+
+    class _DirtyBeforeCheckpointAdapter:
+        def call(self, messages: list[dict[str, Any]], tools: list[dict[str, Any]], **kwargs: Any) -> ModelReply:
+            (ws1.worktree_path / "app.py").write_text("x = 999\n", encoding="utf-8")
+            (ws1.worktree_path / "untracked.py").write_text("dirty = 1\n", encoding="utf-8")
+            raise KeyboardInterrupt("killed_before_any_checkpoint")
+
+    logger1 = JsonlEventLogger(log_path, run_id="run_nocp_1", project_id="proj")
+    ctx1 = _make_context(_DirtyBeforeCheckpointAdapter(), logger1, read_files)
+
+    with pytest.raises(KeyboardInterrupt, match="killed_before_any_checkpoint"):
+        run_agent(
+            cfg,
+            inputs,
+            ctx1,
+            workspace=str(ws1.worktree_path),
+            git_workspace=ws1,
+            output_models={"FinishOutput": _FinishOutput},
+            run_id="run_nocp_1",
+            project_id="proj",
+        )
+
+    assert (ws1.worktree_path / "untracked.py").exists()
+
+    ws2 = GitWorkspace.reopen(repo, "run_nocp_1", worktree_dir=wt_dir, base_commit=orig_base)
+    try:
+        logger2 = JsonlEventLogger(log_path, run_id="run_nocp_1", project_id="proj")
+        ctx2 = _make_context(
+            FakeModelAdapter(
+                [
+                    ModelReply(
+                        text="Done",
+                        tool_calls=[ToolCall(id="f1", name="finish", args={"summary": "clean"})],
+                        usage=Usage(input_tokens=5, output_tokens=2),
+                        stop_reason="tool_use",
+                    )
+                ]
+            ),
+            logger2,
+            read_files,
+        )
+        res = resume_run(
+            log_path,
+            cfg,
+            inputs,
+            ctx2,
+            workspace=str(ws2.worktree_path),
+            git_workspace=ws2,
+            output_models={"FinishOutput": _FinishOutput},
+            project_id="proj",
+        )
+        assert res.status == "done"
+        assert (ws2.worktree_path / "app.py").read_text(encoding="utf-8") == "x = 1\n"
+        assert not (ws2.worktree_path / "untracked.py").exists()
+    finally:
+        ws2.cleanup(force=True)
