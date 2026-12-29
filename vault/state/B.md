@@ -1,5 +1,5 @@
 # State: developer B
-- Current module: M49 (`approved`, all 4 build steps complete on `mod/M49-run-agent-on-openhands`)
-- Last completed: Step 4 (`ADR-B09-openhands-eval.md` recorded: `ours` 3/3 vs `openhands` 0/3; `ruff` clean, `332 passed, 3 skipped`)
-- Next action: Run `/h-verify M49` (or decide whether to adjust `Action` `extra="ignore"` before `/h-verify`)
-- Blocked on: nothing
+- Current module: M49 (`review`, on `mod/M49-run-agent-on-openhands`)
+- Last completed: `/h-verify M49` (`VERIFY PASSED`: `ruff` clean, `332 passed, 3 skipped`) and `/h-close M49`
+- Next action: Open PR for `mod/M49-run-agent-on-openhands`, accept `M49` after review, then `/h-plan M24`
+- Blocked on: review & acceptance of `M49`
