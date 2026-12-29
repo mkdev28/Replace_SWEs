@@ -1,2 +1,4 @@
 - 2026-12-29 16:44 [[M21]] plan approved by C (plan 76330f4d8351)
 - 2026-12-29 16:53 [[M21]] accepted by C
+- 2026-12-29 17:11 [[M21]] reopened by C: Fix resume edge cases: log truncation, worktree reopen, counters, base_commit restore
+- 2026-12-29 17:12 [[M21]] plan approved by C (plan f95f065bd8f1)
