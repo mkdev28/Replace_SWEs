@@ -364,7 +364,7 @@ def test_rate_limit_429_respects_retry_after_and_is_bounded(tmp_path: Path) -> N
         adapter=exhaust_adapter,
         log_dir=tmp_path / "logs",
     )
-    assert res.status == "failed"
+    assert res.status == "blocked"
     assert res.passed is False
     assert "429" in res.reason
     assert "secret-test-key-never-log" not in res.reason
@@ -1017,7 +1017,7 @@ def test_batch_execution_fault_tolerance_and_daily_quota_stop(tmp_path: Path) ->
         log_dir=tmp_path / "quota",
     )
     assert len(quota_cmp.results) == 1
-    assert quota_cmp.results[0].status == "failed"
+    assert quota_cmp.results[0].status == "blocked"
     assert "tokens per day" in quota_cmp.stopped_reason
     assert quota_cmp.tasks_not_run == list(FIRST_THREE_TASKS[1:])
 
