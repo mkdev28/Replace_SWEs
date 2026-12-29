@@ -518,6 +518,11 @@ def _handle_reply_tools(
                     "approved": result.ok,
                 },
             )
+            if result.ok:
+                try:
+                    result = _execute_tool(ctx.tools, call, workspace)
+                except Exception as exc:  # noqa: BLE001 - fatal tool boundary
+                    return _failed(state, f"Tool '{call.name}' crashed: {exc}")
         else:
             try:
                 result = _execute_tool(ctx.tools, call, workspace)
