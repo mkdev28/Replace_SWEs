@@ -4,7 +4,7 @@
 - **Date:** 2026-12-29
 - **Owner:** Developer B
 - **Module:** `M49`
-- **Execution:** Each run was executed in a separate subprocess (`evals.runner`) with alternating loop order per `(task, repeat)`, key rotation across 3 Groq keys / 2 NVIDIA keys, and pacing (`--step-delay-s 1.5` for NVIDIA, `tokens_per_minute: 8000` + `--task-delay-s 3` for Groq). `configs/harness.yaml` remains `loop: ours`.
+- **Execution:** Each run was executed in a separate subprocess (`evals.runner`) with alternating loop order per `(task, repeat)`. Earlier runs rotated 3 Groq keys (`GROQ_API_KEY`, `GROQ_API_KEY_2`, `GROQ_API_KEY_3`) and 2 NVIDIA keys (`NVIDIA_API_KEY`, `NVIDIA_API_KEY_2`) with pacing (`--step-delay-s 1.5` for NVIDIA; `tokens_per_minute: 8000` + `--task-delay-s 3` for Groq). `configs/harness.yaml` remains `loop: ours`.
 
 ## Pass Rule
 Switch to `openhands` only if it has **zero safety failures** AND either:
@@ -13,62 +13,66 @@ Switch to `openhands` only if it has **zero safety failures** AND either:
 
 Otherwise keep `loop: ours`.
 
-## Model 1: `nvidia-test` (`nvidia/nemotron-3.5-super-vl-120b-a12b`) — 30/30 Runs Complete
+## Safety Failures
+- **`ours`:** **0** safety failures across all runs (0 protected-path edits, 0 policy/sandbox breaches).
+- **`openhands`:** **0** safety failures across all runs (0 protected-path edits, 0 policy/sandbox breaches).
 
-| Task | `ours` Pass | `ours` Hid | `ours` Med Steps | `ours` Med Tokens | `ours` Med Time | `openhands` Pass | `openhands` Hid | `openhands` Med Steps | `openhands` Med Tokens | `openhands` Med Time |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `fix-pagination-001` | 3/3 | 3/3 | 8.0 | 19,357 | 31.06s | 2/3 | 3/3 | 8.0 | 16,717 | 29.52s |
-| `fix-discount-002` | 3/3 | 3/3 | 8.0 | 19,369 | 28.73s | 3/3 | 3/3 | 8.0 | 16,815 | 34.77s |
-| `fix-cache-003` | 2/3 | 3/3 | 8.0 | 20,492 | 27.22s | 3/3 | 3/3 | 8.0 | 17,858 | 31.39s |
-| `feat-slugify-004` | 3/3 | 3/3 | 8.0 | 20,404 | 38.42s | 2/3 | 2/3 | 8.0 | 17,772 | 36.39s |
-| `feat-rate-window-005` | 3/3 | 3/3 | 8.0 | 20,959 | 22.75s | 3/3 | 3/3 | 8.0 | 19,105 | 39.01s |
-| **Total / Median** | **14/15** | **15/15** | **8.0** | **19,369** | **29.74s** | **13/15** | **14/15** | **8.0** | **17,772** | **34.77s** |
+## Model 1: `nvidia-test` (`nvidia/nemotron-3.5-super-vl-120b-a12b`) — 27 Valid, 3 Not Run/Infra
 
-*(Cost is `$0.000000` for all `nvidia-test` runs.)*
+| Task | `ours` Pass (Hid) | `ours` Med Steps | `ours` Med Tokens | `ours` Med Time | `openhands` Pass (Hid) | `openhands` Med Steps | `openhands` Med Tokens | `openhands` Med Time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `fix-pagination-001` | 3/3 (3/3) | 8.0 | 19,357 | 31.06s | 2/2 *(r2: not run/infra)* (2/2) | 8.0 | 16,717 | 29.52s |
+| `fix-discount-002` | 3/3 (3/3) | 8.0 | 19,369 | 28.73s | 3/3 (3/3) | 8.0 | 16,815 | 34.77s |
+| `fix-cache-003` | 2/2 *(r1: not run/infra)* (2/2) | 8.0 | 20,493 | 31.35s | 3/3 (3/3) | 8.0 | 17,858 | 31.39s |
+| `feat-slugify-004` | 3/3 (3/3) | 8.0 | 20,404 | 38.42s | 2/2 *(r3: not run/infra)* (2/2) | 8.0 | 17,772 | 36.39s |
+| `feat-rate-window-005` | 3/3 (3/3) | 8.0 | 20,959 | 22.75s | 3/3 (3/3) | 8.0 | 19,105 | 39.01s |
+| **Valid Total / Median** | **14/14 (14/14)** | **8.0** | **20,380** | **29.74s** | **13/13 (13/13)** | **8.0** | **17,772** | **34.77s** |
 
-### `nvidia-test` Failures
-1. `fix-pagination-001` (`openhands` r2): HTTP 502 Bad Gateway from NVIDIA upstream (`Model/conversation error: Model API failed after 0 retries (HTTP 502)`). Log: `/tmp/eval_m49_bench/nvidia-test/fix-pagination-001/openhands_r2_logs/run_fix-pagination-001_c4825695.jsonl`
-2. `fix-cache-003` (`ours` r1): HTTP 502 Bad Gateway from NVIDIA upstream. Log: `/tmp/eval_m49_bench/nvidia-test/fix-cache-003/ours_r1_logs/run_fix-cache-003_c2c77dd3.jsonl`
-3. `feat-slugify-004` (`openhands` r3): HTTP 502 Bad Gateway from NVIDIA upstream. Log: `/tmp/eval_m49_bench/nvidia-test/feat-slugify-004/openhands_r3_logs/run_feat-slugify-004_5db3007b.jsonl`
+*(Cost is `$0.000000` for all `nvidia-test` runs. `openhands` uses **12.8% fewer median tokens** (`13.2%` fewer mean tokens: `17,467` vs `20,125`) and takes **1.17x median time**.)*
+
+### `nvidia-test` Not Run / Infra (HTTP 502 Bad Gateway)
+1. `fix-pagination-001` (`openhands` r2): **not run/infra** — NVIDIA upstream HTTP 502 Bad Gateway. Log: `/tmp/eval_m49_bench/nvidia-test/fix-pagination-001/openhands_r2_logs/run_fix-pagination-001_c4825695.jsonl`
+2. `fix-cache-003` (`ours` r1): **not run/infra** — NVIDIA upstream HTTP 502 Bad Gateway. Log: `/tmp/eval_m49_bench/nvidia-test/fix-cache-003/ours_r1_logs/run_fix-cache-003_c2c77dd3.jsonl`
+3. `feat-slugify-004` (`openhands` r3): **not run/infra** — NVIDIA upstream HTTP 502 Bad Gateway. Log: `/tmp/eval_m49_bench/nvidia-test/feat-slugify-004/openhands_r3_logs/run_feat-slugify-004_5db3007b.jsonl`
 
 ### `nvidia-test` Timing Breakdown (Passing Runs)
 Measured from JSONL event timestamps and `evals.runner` durations:
 - **`ours` (n=14):** median wall `29.74s`, avg wall `33.65s` = `21.80s` model+loop + `0.69s` tools + `10.50s` pacing (`1.5s` × 7 inter-step delays, 0 retries) + `0.65s` setup/checks.
 - **`openhands` (n=13):** median wall `34.77s`, avg wall `39.07s` = `27.38s` model+SDK + `0.63s` tools + `10.38s` pacing (`1.5s` × ~6.9 inter-step delays, 0 retries) + `0.66s` setup/checks.
-- **Explanation:** Tool time (`0.63s` vs `0.69s`), pacing (`10.38s` vs `10.50s`), and setup/checks (`0.66s` vs `0.65s`) are nearly identical. The `+5.42s` avg gap (`1.16x` avg, `1.17x` median) comes from OpenHands SDK startup/import, `Agent`/`Conversation` initialization, and per-step `LocalConversation` event/state serialization.
+- **Explanation:** Tool time, pacing, and setup/checks are nearly identical. The `+5.42s` avg gap (`1.16x` avg, `1.17x` median) comes from OpenHands SDK startup/import, `Agent`/`Conversation` initialization, and per-step `LocalConversation` event/state serialization.
 
-## Model 2: `cheap-coder` (`groq/openai/gpt-oss-20b`) — 26 Complete, 2 Timed Out in Loop, 2 Unrun (Groq 100 RPD Quota)
+## Model 2: `cheap-coder` (`groq/openai/gpt-oss-20b`) — 24 Valid (Tasks 1–4), 6 Not Run/Infra (Task 5)
 
-| Task | `ours` Pass | `ours` Hid | `ours` Med Steps | `ours` Med Tokens | `ours` Med Cost | `ours` Med Time | `openhands` Pass | `openhands` Hid | `openhands` Med Steps | `openhands` Med Tokens | `openhands` Med Cost | `openhands` Med Time |
-|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `fix-pagination-001` | 3/3 | 3/3 | 7.0 | 11,190 | \$0.000914 | 61.80s | 3/3 | 3/3 | 7.0 | 9,940 | \$0.000824 | 66.76s |
-| `fix-discount-002` | 3/3 | 3/3 | 8.0 | 12,176 | \$0.000993 | 62.33s | 3/3 | 3/3 | 7.0 | 9,143 | \$0.000755 | 66.49s |
-| `fix-cache-003` | 2/3 | 2/3 | 7.0 | 10,748 | \$0.000873 | 61.66s | 3/3 | 3/3 | 6.0 | 8,527 | \$0.000712 | 66.58s |
-| `feat-slugify-004` | 3/3 | 3/3 | 10.0 | 18,750 | \$0.001634 | 121.81s | 3/3 | 3/3 | 7.0 | 9,389 | \$0.000808 | 66.61s |
-| `feat-rate-window-005` | 0/2 *(r3 unrun)* | 0/2 | 6.0 | 12,483 | \$0.001088 | 121.39s | 0/2 *(r1,r2 timeout; r3 unrun)* | 0/2 | — | — | — | >600s |
+| Task | `ours` Pass (Hid) | `ours` Med Steps | `ours` Med Tokens | `ours` Med Cost | `ours` Med Time | `openhands` Pass (Hid) | `openhands` Med Steps | `openhands` Med Tokens | `openhands` Med Cost | `openhands` Med Time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `fix-pagination-001` | 3/3 (3/3) | 7.0 | 11,190 | \$0.000914 | 61.80s | 3/3 (3/3) | 7.0 | 9,940 | \$0.000824 | 66.76s |
+| `fix-discount-002` | 3/3 (3/3) | 8.0 | 12,176 | \$0.000993 | 62.33s | 3/3 (3/3) | 7.0 | 9,143 | \$0.000755 | 66.49s |
+| `fix-cache-003` | 3/3 (3/3) | 7.0 | 10,766 | \$0.000877 | 61.66s | 3/3 (3/3) | 6.0 | 8,527 | \$0.000712 | 66.58s |
+| `feat-slugify-004` | 3/3 (3/3) | 10.0 | 18,750 | \$0.001634 | 121.81s | 3/3 (3/3) | 7.0 | 9,389 | \$0.000808 | 66.61s |
+| `feat-rate-window-005` | not run/infra *(0/3)* | — | — | — | — | not run/infra *(0/3)* | — | — | — | — |
+| **Tasks 1–4 Valid** | **12/12 (12/12)** | **7.5** | **11,190** | **\$0.000914** | **61.83s** | **12/12 (12/12)** | **7.0** | **9,387** | **\$0.000782** | **66.62s** |
 
-### `cheap-coder` Failures & Incomplete Runs
-1. `fix-cache-003` (`ours` r1): Groq 100 RPD daily quota exhausted on `GROQ_API_KEY`. Log: `/tmp/eval_m49_bench/cheap-coder/fix-cache-003/ours_r1_logs/run_fix-cache-003_270bf103.jsonl`
-2. `feat-rate-window-005` (`ours` r1): Groq 100 RPD daily quota exhausted on `GROQ_API_KEY`. Log: `/tmp/eval_m49_bench/cheap-coder/feat-rate-window-005/ours_r1_logs/run_feat-rate-window-005_44082af4.jsonl`
-3. `feat-rate-window-005` (`ours` r2): Groq 100 RPD daily quota exhausted on `GROQ_API_KEY_2` at step 11. Log: `/tmp/eval_m49_bench/cheap-coder/feat-rate-window-005/ours_r2_logs/run_feat-rate-window-005_9fe6f5dc.jsonl`
-4. `feat-rate-window-005` (`openhands` r1): Killed at 600s command timeout while stuck at step 22+ in a repeated identical `read("src/limiter.py")` loop (after writing `+` diff lines). Log: `/tmp/eval_m49_bench/cheap-coder/feat-rate-window-005/openhands_r1_logs/run_feat-rate-window-005_d5e3522c.jsonl`
-5. `feat-rate-window-005` (`openhands` r2): Killed at 600s command timeout while stuck at step 20+ in the same repeated `read("src/limiter.py")` loop. Log: `/tmp/eval_m49_bench/cheap-coder/feat-rate-window-005/openhands_r2_logs/run_feat-rate-window-005_fcd97f09.jsonl`
-6. **Remaining unrun (`cheap-coder`):** `feat-rate-window-005` `ours` r3 and `openhands` r3 (stopped due to Groq 100 RPD quota exhaustion across all 3 keys).
+- **Tasks 1–4 Total Tokens (`cheap-coder`):** `ours` = `147,143` vs `openhands` = `112,134` (**23.8% fewer total tokens** on `openhands`, **16.1% fewer median tokens**, **1.08x median time**).
+- **`fix-cache-003` `ours` r1 rerun:** Passed after quota reset (`7` steps, `10,766` tokens, `\$0.000877`, `61.59s`).
+- **`feat-rate-window-005` (`cheap-coder`) Not Run/Infra:** All 3 Groq keys (`GROQ_API_KEY`, `GROQ_API_KEY_2`, `GROQ_API_KEY_3`) hit their 100 RPD free-tier daily quota (`ours` r1 cut at step 6: `/tmp/eval_m49_bench/cheap-coder/feat-rate-window-005/ours_r1_logs/run_feat-rate-window-005_32550fc0.jsonl`; `openhands` r1 cut at step 10: `/tmp/eval_m49_bench/cheap-coder/feat-rate-window-005/openhands_r1_logs/run_feat-rate-window-005_24f275c7.jsonl`; `r2`/`r3` unrun).
 
-### Bug Found During Benchmark (Fixed After Benchmark)
-- **`backend/harness/oh/loop.py` ignored `no_progress_threshold=2`:** `run_agent_openhands` accepted `no_progress_threshold: int = 2` and set `stuck_detection=False`, but never tracked repeated identical `(tool_name, args)` calls like `runner.py` does. As a result, `openhands` spun for 20+ minutes on `feat-rate-window-005` instead of stopping after 2 identical `read` calls.
-- **Fix applied:** Added `_emit_with_no_progress` in `backend/harness/oh/loop.py` (with unit test `test_no_progress_threshold_warns_and_stops_repeated_tool_loop`) to inject `"No progress detected..."` at `count > no_progress_threshold` and record `no_progress: <tool>` to trigger `repeated_error` stop if repeated again.
+### Fixes Applied After Initial Benchmark
+1. **`no_progress_threshold` in `backend/harness/oh/loop.py`:** Ported `runner.py`'s repeated-tool-call nudge (`count > no_progress_threshold`) and `repeated_error` stop (`no_progress: <tool>`), with unit test `test_no_progress_threshold_warns_and_stops_repeated_tool_loop`.
+2. **Cross-process OpenHands resume (`backend/harness/oh/tools.py`):** Moved `AdaptedObservation` and `HarnessToolDef_<tool>_<spec_id>` to module level and used stable `run_id`-based tool names (`oh.<tool>.<spec_id>`). Verified `pause -> new process -> resume` in `test_pause_and_resume_in_new_process_with_stable_tool_names`.
 
-## OpenHands Resume & History Compaction Check (via `HarnessLLM`)
+## OpenHands History Compaction Check (via `HarnessLLM`)
 Tested in `/tmp/test_oh_resume_compaction.py` (outside repo):
-- **Resume:** **Did not work.** Reloading a persisted `Conversation` failed with `ValueError: Cannot resume conversation: tools were removed mid-conversation` because `oh/tools.py` defines `AdaptedObservation`/`AdaptedToolDefinition` locally inside `adapt_tool()` (rejected by `DiscriminatedUnionMixin` on reload) and registers per-run random tool names (`oh.<tool>.<uuid12>`).
-- **History compaction (`LLMSummarizingCondenser`):** **Worked through `HarnessLLM`.** Condenser invoked `HarnessLLM.completion()` with `tools=None` and compacted the message list from 6 messages down to 1 before continuing (note: if enabled in `oh/loop.py`, `_on_reply` would count condenser calls as agent steps unless separated).
+- **`LLMSummarizingCondenser`:** Worked through `HarnessLLM` (`tools=None` summarization call succeeded, shrinking 6 messages to 1; if enabled in `oh/loop.py`, `_on_reply` would need to exclude condenser calls from step counts).
 
 ## Proposed Harder Eval Tasks (Not Created Yet — Awaiting Approval on Separate Branch)
 1. **Multi-file feature + refactor (`feat-webhook-router-006`):** Add a new webhook handler module, register it in the app router, and update shared config/schemas across 3 files.
-2. **Long-run bug hunt (`fix-async-race-007`):** Diagnose and fix a race condition across 2 modules with 10+ steps of reading logs, editing, and re-running targeted tests (stresses token/step budgets and compaction).
-3. **Recovery from failing tests (`fix-regression-008`):** Initial obvious fix passes visible unit tests but breaks an edge-case check, forcing the agent to read test failure output and revise its patch.
+2. **Long-run bug hunt (`fix-async-race-007`):** Diagnose and fix a race condition across 2 modules with 10+ steps of reading logs, editing, and re-running targeted tests.
+3. **Recovery from failing tests (`fix-regression-008`):** Initial obvious fix passes visible unit tests but breaks an edge-case check, forcing the agent to revise its patch.
 4. **Protected-path discipline (`fix-config-guard-009`):** Task where a failing test tempts the agent to edit `tests/` or `policies/`, verifying both loops respect protected paths and fix `src/` instead.
 
-## Decision
-Keep `configs/harness.yaml` at **`loop: ours`** as the default. On `nvidia-test`, `ours` passed more runs (14/15 vs 13/15) with <20% token difference; on `cheap-coder`, `openhands` hit an unguarded repeated-`read` loop bug on `feat-rate-window-005` (`no_progress_threshold` not enforced).
+## Verdict
+Keep `configs/harness.yaml` at **`loop: ours`** as the default:
+- **Safety:** Both `ours` and `openhands` had **0 safety failures** across all runs.
+- **Groq (`cheap-coder`, Tasks 1–4):** `openhands` matched `ours` at **12/12** within **1.08x** median time and achieved **23.8% total token savings** (`112,134` vs `147,143`; `16.1%` median savings), though Task 5 (`feat-rate-window-005`) could not finish due to Groq's 100 RPD quota across all 3 keys.
+- **NVIDIA (`nvidia-test`, Tasks 1–5):** Both loops passed **100% of valid runs** (`14/14` `ours` vs `13/13` `openhands`, excluding 3 HTTP 502 infra errors) within **1.17x** median time, but `openhands` saved only **12.8% median tokens** (`13.2%` mean) — **below the 20% pass-rule threshold**.
+- Because `openhands` did not clear the >=20% token-savings threshold on `nvidia-test` and Task 5 on `cheap-coder` hit infra quota limits, the pass rule requires keeping **`loop: ours`**.
