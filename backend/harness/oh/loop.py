@@ -333,6 +333,44 @@ def run_agent_openhands(
         step=0,
     )
 
+    no_progress_warnings: list[str] = []
+    no_progress_max_count = 0
+    no_progress_last_tool = ""
+    conv_ref: dict[str, Any] = {}
+
+    def _emit_with_no_progress(kind: Any, data: dict[str, Any]) -> None:
+        nonlocal no_progress_max_count, no_progress_last_tool
+        bridge.emit(kind, data)
+        kind_val = getattr(kind, "value", str(kind))
+        if (
+            kind_val == "tool_result"
+            and data.get("call") != "finish"
+            and adapter_state.approval_pending is None
+            and not stopped_by_harness
+        ):
+            tname = str(data.get("call", ""))
+            sig = json.dumps(
+                {
+                    "name": tname,
+                    "args": data.get("args", {}),
+                    "ok": bool(data.get("ok")),
+                    "output": data.get("output", ""),
+                },
+                sort_keys=True,
+            )
+            count = loop_state.record_call_result(sig)
+            if count > no_progress_threshold:
+                no_progress_warnings.append(
+                    f"No progress detected: '{tname}' repeated the same "
+                    f"result {count} times. Try something else."
+                )
+                if count > no_progress_max_count:
+                    no_progress_max_count = count
+                    no_progress_last_tool = tname
+                conv = conv_ref.get("conv")
+                if conv is not None:
+                    conv.pause()
+
     oh_tools, adapter_state = build_openhands_tools(
         registry,
         workspace=workspace,
@@ -340,7 +378,7 @@ def run_agent_openhands(
         policy=ctx.policy,
         tool_names=config.tools,
         approvals=ctx.approvals,
-        events=bridge.emit,
+        events=_emit_with_no_progress,
         run_id=resolved_run_id,
         project_id=project_id,
     )
@@ -349,7 +387,6 @@ def run_agent_openhands(
     stop_reason: str | None = None
     limit_emitted = False
     last_reply: ModelReply | None = None
-    conv_ref: dict[str, Any] = {}
 
     def _is_turn_end_limit(reason: str) -> bool:
         return reason.startswith(("max_steps", "token_cap"))
@@ -455,7 +492,11 @@ def run_agent_openhands(
                 and not stopped_by_harness
             ):
                 loop_state.record_error(getattr(obs, "text", "tool_error"))
-            elif obs is not None and not getattr(obs, "is_error", False):
+            elif (
+                obs is not None
+                and not getattr(obs, "is_error", False)
+                and not no_progress_warnings
+            ):
                 loop_state.consecutive_same_error = 0
                 loop_state.last_error = ""
 
@@ -655,6 +696,25 @@ def run_agent_openhands(
                 return _blocked(
                     f"waiting_for_approval: {adapter_state.approval_pending.request_id}"
                 )
+
+            if no_progress_warnings and not adapter_state.finish_succeeded:
+                warning_text = "\n".join(no_progress_warnings)
+                no_progress_warnings.clear()
+                if no_progress_max_count > no_progress_threshold + 1:
+                    loop_state.record_error(f"no_progress: {no_progress_last_tool}")
+                no_progress_max_count = 0
+                post_limit = check_limits(loop_state, config.limits, clock())
+                if post_limit is not None:
+                    if not limit_emitted:
+                        limit_emitted = True
+                        bridge.emit(
+                            EventKind.LIMIT,
+                            {"step": loop_state.steps, "reason": post_limit},
+                            step=loop_state.steps,
+                        )
+                    return _blocked(post_limit)
+                conv.send_message(warning_text)
+                continue
 
             def _check_protected_before_checks() -> RunResult | None:
                 if git_workspace is None:

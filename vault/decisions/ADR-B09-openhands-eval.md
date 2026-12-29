@@ -55,8 +55,9 @@ Measured from JSONL event timestamps and `evals.runner` durations:
 5. `feat-rate-window-005` (`openhands` r2): Killed at 600s command timeout while stuck at step 20+ in the same repeated `read("src/limiter.py")` loop. Log: `/tmp/eval_m49_bench/cheap-coder/feat-rate-window-005/openhands_r2_logs/run_feat-rate-window-005_fcd97f09.jsonl`
 6. **Remaining unrun (`cheap-coder`):** `feat-rate-window-005` `ours` r3 and `openhands` r3 (stopped due to Groq 100 RPD quota exhaustion across all 3 keys).
 
-### Bug Found During Benchmark (Unfixed per Benchmark Rules)
-- **`backend/harness/oh/loop.py` ignores `no_progress_threshold=2`:** `run_agent_openhands` accepts `no_progress_threshold: int = 2` and sets `stuck_detection=False`, but never tracks repeated identical `(tool_name, args)` calls like `runner.py` does. As a result, `openhands` spun for 20+ minutes on `feat-rate-window-005` instead of stopping after 2 identical `read` calls.
+### Bug Found During Benchmark (Fixed After Benchmark)
+- **`backend/harness/oh/loop.py` ignored `no_progress_threshold=2`:** `run_agent_openhands` accepted `no_progress_threshold: int = 2` and set `stuck_detection=False`, but never tracked repeated identical `(tool_name, args)` calls like `runner.py` does. As a result, `openhands` spun for 20+ minutes on `feat-rate-window-005` instead of stopping after 2 identical `read` calls.
+- **Fix applied:** Added `_emit_with_no_progress` in `backend/harness/oh/loop.py` (with unit test `test_no_progress_threshold_warns_and_stops_repeated_tool_loop`) to inject `"No progress detected..."` at `count > no_progress_threshold` and record `no_progress: <tool>` to trigger `repeated_error` stop if repeated again.
 
 ## OpenHands Resume & History Compaction Check (via `HarnessLLM`)
 Tested in `/tmp/test_oh_resume_compaction.py` (outside repo):
