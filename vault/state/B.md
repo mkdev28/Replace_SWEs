@@ -1,5 +1,5 @@
 # State: developer B
-- Current module: M48 (`review`, on `mod/M48-our-tools-as-openhands-tools`)
-- Last completed: `/h-verify M48` (`VERIFY PASSED`: `ruff` clean, `320 passed, 3 skipped`) and `/h-close M48`
-- Next action: Open PR for `mod/M48-our-tools-as-openhands-tools`, accept `M48` after review, then `/h-plan M49`
-- Blocked on: review & acceptance of `M48`
+- Current module: M49 (`review`, on `mod/M49-run-agent-on-openhands`)
+- Last completed: `/h-verify M49` (`VERIFY PASSED`: `ruff` clean, `332 passed, 3 skipped`) and `/h-close M49`
+- Next action: Open PR for `mod/M49-run-agent-on-openhands`, accept `M49` after review, then `/h-plan M24`
+- Blocked on: review & acceptance of `M49`

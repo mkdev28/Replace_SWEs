@@ -265,20 +265,21 @@ def test_model_visible_schema_matches_input_model_without_extra_sdk_fields(
         conv.close()
 
 
-def test_bad_and_extra_args_rejected_before_executor_with_zero_events(
+def test_bad_args_rejected_before_executor_and_extra_args_ignored(
     tmp_path: Path,
 ) -> None:
     ws = tmp_path / "real_ws"
     ws.mkdir()
+    (ws / "sample.txt").write_text("hello extra\n", encoding="utf-8")
     policy = _allow_all_policy(tmp_path)
     reg = _make_registry()
 
-    messages = [
+    # 1. Missing required args ('path' and 'content' for write) rejected before executor.
+    messages_bad = [
         Message(
             role="assistant",
             content=[],
             tool_calls=[
-                # Missing required 'path' and 'content' for write
                 MessageToolCall(
                     id="c_bad",
                     name="write",
@@ -289,20 +290,48 @@ def test_bad_and_extra_args_rejected_before_executor_with_zero_events(
         ),
         Message(role="assistant", content=[TextContent(text="done")]),
     ]
-    events: list[tuple[str, dict[str, Any]]] = []
-    _, _, oh_events = _run_with_llm(
-        tmp_path,
+    events_bad: list[tuple[str, dict[str, Any]]] = []
+    _, _, oh_events_bad = _run_with_llm(
+        tmp_path / "bad_case",
         registry=reg,
         policy=policy,
-        messages=messages,
-        events=events,
+        messages=messages_bad,
+        events=events_bad,
         workspace=ws,
     )
-
-    # OpenHands validates args before ToolExecutor.__call__, so our events never fire.
-    assert events == []
-    err_events = [e for e in oh_events if type(e).__name__ == "AgentErrorEvent"]
+    assert events_bad == []
+    err_events = [e for e in oh_events_bad if type(e).__name__ == "AgentErrorEvent"]
     assert len(err_events) == 1
+
+    # 2. Extra args on read (e.g. line_start, line_end) are ignored like ReadInput.
+    messages_extra = [
+        Message(
+            role="assistant",
+            content=[],
+            tool_calls=[
+                MessageToolCall(
+                    id="c_extra",
+                    name="read",
+                    arguments=json.dumps({"path": "sample.txt", "line_start": 1, "line_end": 5}),
+                    origin="completion",
+                ),
+            ],
+        ),
+        Message(role="assistant", content=[TextContent(text="done")]),
+    ]
+    events_extra: list[tuple[str, dict[str, Any]]] = []
+    _, _, oh_events_extra = _run_with_llm(
+        tmp_path / "extra_case",
+        registry=reg,
+        policy=policy,
+        messages=messages_extra,
+        events=events_extra,
+        workspace=ws,
+    )
+    assert [e for e in oh_events_extra if type(e).__name__ == "AgentErrorEvent"] == []
+    tool_results = [data for kind, data in events_extra if kind == "tool_result"]
+    assert len(tool_results) == 1
+    assert tool_results[0]["ok"] is True
 
 
 def test_finish_failure_deny_and_reject_never_mark_finish_succeeded(
@@ -705,3 +734,92 @@ def test_build_openhands_tools_raises_if_openhands_imported_before_isolated_home
     )
     assert proc.returncode != 0
     assert "ensure_isolated_home()" in proc.stderr
+
+
+def test_pause_and_resume_in_new_process_with_stable_tool_names(
+    tmp_path: Path,
+) -> None:
+    import uuid
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "note.txt").write_text("from_phase1\n", encoding="utf-8")
+    oh_ws = tmp_path / "oh_ws"
+    oh_ws.mkdir()
+    persist = tmp_path / "persist"
+    persist.mkdir()
+    policy_path = tmp_path / "policy.json"
+    policy_path.write_text(
+        json.dumps(
+            {
+                "agent": "developer",
+                "tools": {"read": {"allow": ["**"], "ask": [], "deny": []}},
+            }
+        ),
+        encoding="utf-8",
+    )
+    conv_id = str(uuid.uuid4())
+    run_id = f"stable_{uuid.uuid4().hex[:8]}"
+
+    phase1_code = f"""
+import json, uuid
+from backend.harness.oh.tools import agent_tool_kwargs, build_openhands_tools, ensure_isolated_home
+from backend.harness.policy.engine import PolicyEngine, load_policy
+from backend.harness.tools.read import ReadTool
+from backend.harness.tools.registry import ToolRegistry
+
+ensure_isolated_home()
+from openhands.sdk import Agent, AgentContext, Conversation
+from openhands.sdk.llm import Message, TextContent
+from openhands.sdk.llm.message import MessageToolCall
+from openhands.sdk.testing import TestLLM
+
+reg = ToolRegistry()
+reg.register(ReadTool())
+policy = PolicyEngine(load_policy({str(policy_path)!r}))
+tools, _ = build_openhands_tools(reg, workspace={str(ws)!r}, agent_name="developer", policy=policy, run_id={run_id!r})
+llm = TestLLM.from_messages([
+    Message(role="assistant", content=[], tool_calls=[MessageToolCall(id="c1", name="read", arguments=json.dumps({{"path": "note.txt"}}), origin="completion")]),
+    Message(role="assistant", content=[TextContent(text="unreachable")]),
+])
+agent = Agent(llm=llm, tools=tools, agent_context=AgentContext(load_user_skills=False, load_public_skills=False, load_project_skills=False, load_memory=False), **agent_tool_kwargs())
+conv_ref = {{}}
+def _on_ev(ev):
+    if type(ev).__name__ == "ObservationEvent":
+        conv_ref["c"].pause()
+c = Conversation(agent=agent, workspace={str(oh_ws)!r}, persistence_dir={str(persist)!r}, conversation_id=uuid.UUID({conv_id!r}), callbacks=[_on_ev], delete_on_close=False, visualizer=None)
+conv_ref["c"] = c
+c.send_message("Start")
+c.run()
+c.close()
+"""
+    p1 = subprocess.run([sys.executable, "-c", phase1_code], capture_output=True, text=True, check=False)
+    assert p1.returncode == 0, p1.stderr
+
+    phase2_code = f"""
+import uuid
+from backend.harness.oh.tools import agent_tool_kwargs, build_openhands_tools, ensure_isolated_home
+from backend.harness.policy.engine import PolicyEngine, load_policy
+from backend.harness.tools.read import ReadTool
+from backend.harness.tools.registry import ToolRegistry
+
+ensure_isolated_home()
+from openhands.sdk import Agent, AgentContext, Conversation
+from openhands.sdk.llm import Message, TextContent
+from openhands.sdk.testing import TestLLM
+
+reg = ToolRegistry()
+reg.register(ReadTool())
+policy = PolicyEngine(load_policy({str(policy_path)!r}))
+tools, _ = build_openhands_tools(reg, workspace={str(ws)!r}, agent_name="developer", policy=policy, run_id={run_id!r})
+llm = TestLLM.from_messages([Message(role="assistant", content=[TextContent(text="Resumed!")])])
+agent = Agent(llm=llm, tools=tools, agent_context=AgentContext(load_user_skills=False, load_public_skills=False, load_project_skills=False, load_memory=False), **agent_tool_kwargs())
+c = Conversation(agent=agent, workspace={str(oh_ws)!r}, persistence_dir={str(persist)!r}, conversation_id=uuid.UUID({conv_id!r}), delete_on_close=False, visualizer=None)
+c.send_message("Continue")
+c.run()
+obs_texts = [getattr(getattr(e, "observation", None), "text", "") for e in c.state.events if type(e).__name__ == "ObservationEvent"]
+c.close()
+assert any("from_phase1" in t for t in obs_texts), obs_texts
+"""
+    p2 = subprocess.run([sys.executable, "-c", phase2_code], capture_output=True, text=True, check=False)
+    assert p2.returncode == 0, p2.stderr
