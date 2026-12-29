@@ -1,5 +1,5 @@
 # State: developer B
-- Current module: M49 (`review`, on `mod/M49-run-agent-on-openhands`)
-- Last completed: `/h-verify M49` (`VERIFY PASSED`: `ruff` clean, `332 passed, 3 skipped`) and `/h-close M49`
-- Next action: Open PR for `mod/M49-run-agent-on-openhands`, accept `M49` after review, then `/h-plan M24`
-- Blocked on: review & acceptance of `M49`
+- Current module: M24 (`todo`, ready to plan on `mod/M24-caps-failure-handling`)
+- Last completed: M49 (`done`, PR #42 merged at `3ca02bc`, marked `done` at `c32455f`)
+- Next action: `/h-plan M24`
+- Blocked on: nothing
