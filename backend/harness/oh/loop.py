@@ -471,7 +471,12 @@ def run_agent_openhands(
             bridge=bridge,
         )
 
-    def _done(summary: str, changed_files: list[str] | None = None) -> RunResult:
+    def _done(
+        summary: str,
+        changed_files: list[str] | None = None,
+        *,
+        completed_by: str = "finish",
+    ) -> RunResult:
         files = (
             list(changed_files)
             if changed_files is not None
@@ -480,6 +485,8 @@ def run_agent_openhands(
         bridge.emit(
             EventKind.CHECKPOINT,
             {
+                "stage": "completion",
+                "completed_by": completed_by,
                 "step": loop_state.steps,
                 "changed_files": files,
                 "tokens_used": loop_state.total_tokens,
@@ -699,7 +706,7 @@ def run_agent_openhands(
                         continue
                 checks_ok, check_msg = _run_configured_checks(config, ctx, check_runner)
                 if checks_ok:
-                    return _done(trimmed)
+                    return _done(trimmed, completed_by="text_fallback")
                 loop_state.failed_finishes += 1
                 loop_state.record_error(check_msg)
                 conv.send_message(f"Checks failed:\n{check_msg}\n{NUDGE_MESSAGE}")

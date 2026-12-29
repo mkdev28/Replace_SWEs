@@ -24,3 +24,14 @@
 Per `vault/decisions/openhands-agent-loop.md` (*"We go back if: OpenHands ... does worse on eval tasks 1 to 3"*):
 - Keep `configs/harness.yaml` at `loop: ours` (default).
 - If the team wants to re-test `loop: openhands`, either set `extra="ignore"` on adapted `Action` subclasses (matching `ReadInput`) or update the prompt/recovery handling for `extra_forbidden` errors.
+
+## Model 2: `nvidia-test` (`nvidia/nemotron-3.5-super-vl-120b-a12b`)
+
+| Task | `ours` Pass | `ours` Steps | `ours` Tokens | `ours` Cost | `ours` Time | `openhands` Pass | `openhands` Steps | `openhands` Tokens | `openhands` Cost | `openhands` Time |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `fix-pagination-001` | PASS | 8 | 19385 | \$0.000000 | 11.92s | PASS | 8 | 16712 | \$0.000000 | 16.54s |
+| `fix-discount-002` | PASS | 8 | 19320 | \$0.000000 | 11.60s | PASS | 8 | 16823 | \$0.000000 | 26.61s |
+| `fix-cache-003` | PASS | 8 | 20499 | \$0.000000 | 13.61s | PASS | 8 | 17848 | \$0.000000 | 18.62s |
+| **Total** | **3/3 (100%)** | **24 (avg 8.0)** | **59204** | **\$0.000000** | **37.13s** | **3/3 (100%)** | **24 (avg 8.0)** | **51383** | **\$0.000000** | **61.77s** |
+
+*(Note: running `nvidia-test` also uncovered and fixed a missing `"stage": "completion", "completed_by": ...` on `EventKind.CHECKPOINT` in `backend/harness/oh/loop.py` so `evals.runner` recognizes OpenHands completion cleanly.)*
