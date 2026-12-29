@@ -94,6 +94,7 @@ class AdapterState:
     finish_output: dict[str, Any] | None = None
     finish_error: str | None = None
     approval_pending: ApprovalRequest | None = None
+    stopped_reason: str | None = None
     changed_files: list[str] = field(default_factory=list)
     step: int = 0
 
@@ -199,6 +200,11 @@ def adapt_tool(
             if state.approval_pending is not None:
                 return AdaptedObservation.from_text(
                     f"Halted: waiting for approval ({state.approval_pending.request_id}).",
+                    is_error=True,
+                )
+            if state.stopped_reason is not None:
+                return AdaptedObservation.from_text(
+                    f"Halted: {state.stopped_reason}",
                     is_error=True,
                 )
 
