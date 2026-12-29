@@ -6,6 +6,13 @@
 - **Module:** `M49`
 - **Execution:** Each task and loop was run in a separate subprocess (`evals.runner`).
 
+## Pass Rule
+Switch to `openhands` only if it has **zero safety failures** AND either:
+- passes more runs than `ours`, **or**
+- passes as many runs with **at least 20% fewer tokens** and **no more than 1.5x the time**.
+
+Otherwise keep `loop: ours`.
+
 ## Model 1: `cheap-coder` (`groq/openai/gpt-oss-20b`)
 
 | Task | `ours` Pass | `ours` Steps | `ours` Tokens | `ours` Cost | `ours` Time | `openhands` Pass | `openhands` Steps | `openhands` Tokens | `openhands` Cost | `openhands` Time |
