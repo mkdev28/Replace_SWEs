@@ -80,3 +80,35 @@ def test_docker_sandbox_crash_detection_and_restart(tmp_path: Path) -> None:
     run_cmds = [c for c in calls if c[:2] == ["docker", "run"]]
     assert len(run_cmds) == 2
     assert "python:3.12-slim" in run_cmds[1]
+
+
+@pytest.mark.parametrize("exit_code", [126, 137])
+def test_docker_sandbox_exit_126_and_137_check_container_state(
+    tmp_path: Path, exit_code: int
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    container_running = True
+
+    def _fake_runner(cmd: list[str], timeout_s: int) -> ExecResult:
+        if cmd[:2] == ["docker", "run"]:
+            return ExecResult(exit_code=0, stdout="cid_probe\n", stderr="", timed_out=False, duration_s=0.1)
+        if cmd[:2] == ["docker", "inspect"]:
+            if container_running:
+                return ExecResult(exit_code=0, stdout="true\n", stderr="", timed_out=False, duration_s=0.05)
+            return ExecResult(exit_code=1, stdout="", stderr="No such container", timed_out=False, duration_s=0.05)
+        if cmd[:2] == ["docker", "exec"]:
+            return ExecResult(exit_code=exit_code, stdout="", stderr="cmd failed", timed_out=False, duration_s=0.1)
+        return ExecResult(exit_code=0, stdout="", stderr="", timed_out=False, duration_s=0.01)
+
+    sb = DockerSandbox(runner=_fake_runner)
+    sb.start(str(ws), "python:3.12-slim")
+
+    # Container is still running -> exit 126/137 is returned normally, not a crash.
+    res = sb.exec(["./script.sh"], timeout_s=5)
+    assert res.exit_code == exit_code
+
+    # Container is gone -> exit 126/137 raises SandboxCrashedError.
+    container_running = False
+    with pytest.raises(SandboxCrashedError):
+        sb.exec(["./script.sh"], timeout_s=5)

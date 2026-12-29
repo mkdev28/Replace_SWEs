@@ -654,3 +654,97 @@ def test_command_timeout_hint_and_h5_12_rows(tmp_path: Path) -> None:
     tool_msgs = [m for m in fake.calls[3].messages if m.get("role") == "tool"]
     assert any("narrow the command" in str(m.get("content", "")).lower() for m in tool_msgs)
     assert any("blocked_for_test" in str(m.get("content", "")) for m in tool_msgs)
+
+
+def test_finish_checks_sandbox_crash_restarts_once_then_fails(tmp_path: Path) -> None:
+    from backend.harness.sandbox.local import SandboxCrashedError
+    from backend.schemas.config import Limits
+    from backend.schemas.sandbox import CheckResult, ExecResult
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+
+    class _CrashOnceSandbox:
+        def __init__(self, *, fail_after_restart: bool) -> None:
+            self.restarts = 0
+            self.fail_after_restart = fail_after_restart
+
+        def start(self, workspace: str, image: str = "") -> None:
+            pass
+
+        def restart(self) -> None:
+            self.restarts += 1
+
+        def exec(self, cmd: list[str], timeout_s: int) -> ExecResult:
+            return ExecResult(exit_code=0, stdout="ok", stderr="", timed_out=False, duration_s=0.1)
+
+        def stop(self) -> None:
+            pass
+
+    def _finish_reply() -> FakeModelAdapter:
+        return FakeModelAdapter(
+            [
+                ModelReply(
+                    tool_calls=[
+                        ToolCall(
+                            id="f1",
+                            name="finish",
+                            args={
+                                "run_id": "r1",
+                                "task_id": "t1",
+                                "status": "done",
+                                "summary": "done",
+                            },
+                        )
+                    ],
+                    usage=Usage(input_tokens=10, output_tokens=5),
+                    stop_reason="tool_calls",
+                )
+            ]
+        )
+
+    # 1. First finish check crashes -> restart once -> retry succeeds -> done.
+    sb_recover = _CrashOnceSandbox(fail_after_restart=False)
+    calls_recover = 0
+
+    def _check_recover(checks: list[str], sandbox: Any) -> list[CheckResult]:
+        nonlocal calls_recover
+        calls_recover += 1
+        if calls_recover == 1:
+            raise SandboxCrashedError("container died during checks")
+        return [CheckResult(name="pytest", passed=True, output="1 passed", duration_s=0.1)]
+
+    reg1 = ToolRegistry()
+    reg1.register(FinishTool())
+    res1 = run_agent(
+        make_config(tools=["finish"], checks=["pytest -q"], limits=Limits(max_steps=5, token_cap=5000)),
+        TaskInput(),
+        RunContext(model=_finish_reply(), tools=reg1, policy=FakePolicy(), sandbox=sb_recover),
+        workspace=str(ws),
+        check_runner=_check_recover,
+    )
+    assert res1.status == "done"
+    assert sb_recover.restarts == 1
+    assert calls_recover == 2
+
+    # 2. Crashes again after restart -> fails the run.
+    sb_double = _CrashOnceSandbox(fail_after_restart=True)
+    calls_double = 0
+
+    def _check_double(checks: list[str], sandbox: Any) -> list[CheckResult]:
+        nonlocal calls_double
+        calls_double += 1
+        raise SandboxCrashedError("container died again")
+
+    reg2 = ToolRegistry()
+    reg2.register(FinishTool())
+    res2 = run_agent(
+        make_config(tools=["finish"], checks=["pytest -q"], limits=Limits(max_steps=5, token_cap=5000)),
+        TaskInput(),
+        RunContext(model=_finish_reply(), tools=reg2, policy=FakePolicy(), sandbox=sb_double),
+        workspace=str(ws),
+        check_runner=_check_double,
+    )
+    assert res2.status == "failed"
+    assert sb_double.restarts == 1
+    assert calls_double == 2

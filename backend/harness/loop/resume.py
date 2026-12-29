@@ -35,6 +35,15 @@ class ResumeError(RuntimeError):
     """Raised when a run cannot be resumed from its event log."""
 
 
+def _last_step_checkpoint(events: Sequence[Event]) -> dict[str, Any] | None:
+    """Return data from the last `step_checkpoint` event, ignoring `compact`/`resume`."""
+    last_cp: dict[str, Any] | None = None
+    for ev in events:
+        if ev.kind == EventKind.CHECKPOINT and ev.data.get("stage") == "step_checkpoint":
+            last_cp = dict(ev.data)
+    return last_cp
+
+
 def _events_for_restored_workspace(
     events: Sequence[Event],
     *,
@@ -173,10 +182,11 @@ def rebuild_loop_state(
             if isinstance(cid, str) and cid:
                 seen_call_ids.add(cid)
 
+    last_step_cp = _last_step_checkpoint(events)
     changed_files: list[str] = []
-    if rebuilt.last_checkpoint and isinstance(rebuilt.last_checkpoint.get("changed_files"), list):
+    if last_step_cp and isinstance(last_step_cp.get("changed_files"), list):
         changed_files = [
-            str(p) for p in rebuilt.last_checkpoint["changed_files"] if isinstance(p, str)
+            str(p) for p in last_step_cp["changed_files"] if isinstance(p, str)
         ]
 
     steps = max(rebuilt.step, int(latest_snap.get("steps", 0) or 0))
@@ -238,11 +248,9 @@ def resume_run(
         raise ResumeError(f"Cannot resume run in terminal state '{rebuilt.state}'.")
 
     if git_workspace is not None:
-        if (
-            rebuilt.last_checkpoint is not None
-            and isinstance(rebuilt.last_checkpoint.get("commit"), str)
-        ):
-            git_workspace.restore(rebuilt.last_checkpoint["commit"])
+        last_step_cp = _last_step_checkpoint(events)
+        if last_step_cp is not None and isinstance(last_step_cp.get("commit"), str):
+            git_workspace.restore(last_step_cp["commit"])
         else:
             git_workspace.restore(git_workspace.base_commit)
 

@@ -395,7 +395,19 @@ def _evaluate_finish(
 
     checks: list[CheckResult] = []
     if check_runner is not None:
-        checks = check_runner(config.checks, ctx.sandbox)
+        try:
+            checks = check_runner(config.checks, ctx.sandbox)
+        except SandboxCrashedError as exc:
+            if ctx.sandbox is None or not hasattr(ctx.sandbox, "restart"):
+                return _failed(state, f"Sandbox crashed during finish checks: {exc}")
+            try:
+                ctx.sandbox.restart()
+                checks = check_runner(config.checks, ctx.sandbox)
+            except Exception as retry_exc:  # noqa: BLE001 - fatal sandbox boundary
+                return _failed(
+                    state,
+                    f"Sandbox crashed during finish checks after restart: {retry_exc}",
+                )
         failed = [c for c in checks if not c.passed]
         if failed:
             state.failed_finishes += 1

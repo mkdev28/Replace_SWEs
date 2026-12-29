@@ -151,6 +151,19 @@ class DockerSandbox:
             raise RuntimeError("DockerSandbox was never started; cannot restart.")
         self.start(self._workspace, self._image)  # type: ignore[arg-type]
 
+    def _container_is_running(self) -> bool:
+        if self._container_id is None:
+            return False
+        probe = self._runner(
+            ["docker", "inspect", "-f", "{{.State.Running}}", self._container_id],
+            self._config.start_timeout_s,
+        )
+        return (
+            not probe.timed_out
+            and probe.exit_code == 0
+            and probe.stdout.strip().lower() == "true"
+        )
+
     def exec(self, cmd: list[str], timeout_s: int) -> ExecResult:
         """Execute `cmd` inside the running Docker container."""
         if self._container_id is None:
@@ -162,12 +175,15 @@ class DockerSandbox:
 
         exec_cmd = ["docker", "exec", "-w", "/workspace", self._container_id, *cmd]
         res = self._runner(exec_cmd, timeout_s)
-        if not res.timed_out and res.exit_code != 0 and (
-            res.exit_code in {125, 126, 137} or _CONTAINER_CRASH_RE.search(res.stderr or "")
-        ):
-            raise SandboxCrashedError(
-                f"Docker sandbox crashed or container stopped: {res.stderr.strip() or res.exit_code}"
-            )
+        if not res.timed_out and res.exit_code != 0:
+            if res.exit_code == 125 or _CONTAINER_CRASH_RE.search(res.stderr or ""):
+                raise SandboxCrashedError(
+                    f"Docker sandbox crashed or container stopped: {res.stderr.strip() or res.exit_code}"
+                )
+            if res.exit_code in {126, 137} and not self._container_is_running():
+                raise SandboxCrashedError(
+                    f"Docker sandbox crashed or container stopped: {res.stderr.strip() or res.exit_code}"
+                )
         return res
 
     def stop(self) -> None:
