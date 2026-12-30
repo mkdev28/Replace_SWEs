@@ -373,7 +373,8 @@ def main(argv: list[str] | None = None, *, stdout: TextIO | None = None) -> int:
         inter_task_delay_s=args.task_delay_s,
         step_delay_s=args.step_delay_s,
     )
-
+    if hasattr(out, "reconfigure"):
+        out.reconfigure(errors="replace")
     print(format_text_report(report), file=out)
 
     if args.json_out is not None:

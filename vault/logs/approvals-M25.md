@@ -1,1 +1,2 @@
 - 2026-12-30 12:24 [[M25]] plan approved by C (plan 64e38b637ba8)
+- 2026-12-30 12:41 [[M25]] reopened by C: Fix Windows cp1252 stdout encoding in evals.runner
