@@ -17,7 +17,7 @@ jobs:
       - name: Lint with ruff
         run: ruff check --extend-exclude scripts .
       - name: Build Docker sandbox image
-        run: docker build -f docker/sandbox.Dockerfile -t harness-sandbox:check .
+        run: docker build -f docker/sandbox.Dockerfile -t harness-sandbox:check -t harness-sandbox:latest .
       - name: Run tests
         env:
           RUN_DOCKER_SECURITY: "1"
