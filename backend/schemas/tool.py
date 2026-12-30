@@ -2,10 +2,13 @@ from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
+from backend.schemas import CONTRACT_VERSION
+
 
 class ToolResult(BaseModel):
     """Normalized outcome returned by executing a tool."""
 
+    schema_version: str = CONTRACT_VERSION
     ok: bool
     output: str
 

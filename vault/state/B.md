@@ -2,6 +2,6 @@
 
 - **Current module**: `M38` (Wire harness security, CLI, context, tracing, resume/replay & contract versioning)
 - **Branch**: `mod/M38-wire-harness-integration`
-- **Status**: `building` (Steps 1–5 committed and pushed; **paused before Step 6**).
-- **Next**: Await A + C sign-off before Step 6 (`backend/schemas/*` contract versioning), then finish Step 6 and verify.
-- **Blocked**: Step 6 (`backend/schemas/` contract versioning) awaiting A + C approval.
+- **Status**: `built` (Steps 1–6 committed and pushed; ready for `vault.py verify M38`).
+- **Next**: Run `vault.py verify M38`, close M38, merge PR #53, and `accept M38`, then move to `M29`.
+- **Blocked**: None.

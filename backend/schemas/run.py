@@ -3,6 +3,7 @@ from typing import Any, Literal, Protocol, runtime_checkable
 
 from pydantic import BaseModel, Field
 
+from backend.schemas import CONTRACT_VERSION
 from backend.schemas.config import AgentConfig
 from backend.schemas.memory import MemoryStore
 from backend.schemas.model import ModelAdapter
@@ -15,6 +16,7 @@ TerminalRunStatus = Literal["done", "blocked", "failed"]
 class RunResult(BaseModel):
     """Outcome returned by run_agent when a run finishes or stops (ADR-B002)."""
 
+    schema_version: str = CONTRACT_VERSION
     task_id: str
     status: TerminalRunStatus
     branch: str = ""
