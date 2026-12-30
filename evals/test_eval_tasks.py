@@ -131,8 +131,82 @@ def test_hidden_tests_live_outside_eval_repos() -> None:
         "fix-cache-003",
         "feat-slugify-004",
         "feat-rate-window-005",
+        "fix-url-join-008",
+        "feat-csv-escape-009",
+        "refactor-ini-parser-010",
     ):
         task = json.loads((EVALS_ROOT / "tasks" / f"{task_id}.yaml").read_text(encoding="utf-8"))
         repo_path = Path(task["repo"]).resolve()
         assert not (repo_path / "tests_hidden").exists()
         assert (hidden_dir / task_id / "test_hidden.py").is_file()
+
+
+def test_task_8_url_join_fails_before_and_passes_after_fix(tmp_path: Path) -> None:
+    _task, ws = _prepare_copy(tmp_path, "fix-url-join-008")
+
+    assert _run_pytest(ws).returncode != 0
+    assert _run_pytest(ws, "tests_hidden").returncode != 0
+
+    target = ws / "src" / "urlutil.py"
+    target.write_text(
+        "def join_url(base: str, *parts: str) -> str:\n"
+        '    """Join a base URL and path segments with single slashes."""\n'
+        "    cleaned = [base.rstrip('/')] + [p.strip('/') for p in parts if p.strip('/')]\n"
+        "    return '/'.join(cleaned)\n",
+        encoding="utf-8",
+    )
+
+    assert _run_pytest(ws).returncode == 0
+    assert _run_pytest(ws, "tests_hidden").returncode == 0
+
+
+def test_task_9_csv_escape_fails_before_and_passes_after_fix(tmp_path: Path) -> None:
+    _task, ws = _prepare_copy(tmp_path, "feat-csv-escape-009")
+
+    assert _run_pytest(ws).returncode != 0
+    assert _run_pytest(ws, "tests_hidden").returncode != 0
+
+    target = ws / "src" / "csv_fmt.py"
+    target.write_text(
+        "def format_csv_row(fields: list[object]) -> str:\n"
+        "    out: list[str] = []\n"
+        "    for field in fields:\n"
+        "        s = str(field)\n"
+        "        if any(ch in s for ch in (',', '\"', '\\n', '\\r')):\n"
+        "            s = '\"' + s.replace('\"', '\"\"') + '\"'\n"
+        "        out.append(s)\n"
+        "    return ','.join(out)\n",
+        encoding="utf-8",
+    )
+
+    assert _run_pytest(ws).returncode == 0
+    assert _run_pytest(ws, "tests_hidden").returncode == 0
+
+
+def test_task_10_ini_parser_fails_before_and_passes_after_fix(tmp_path: Path) -> None:
+    _task, ws = _prepare_copy(tmp_path, "refactor-ini-parser-010")
+
+    assert _run_pytest(ws).returncode != 0
+    assert _run_pytest(ws, "tests_hidden").returncode != 0
+
+    target = ws / "src" / "ini.py"
+    target.write_text(
+        "def parse_ini(text: str) -> dict[str, dict[str, str]]:\n"
+        "    result: dict[str, dict[str, str]] = {}\n"
+        "    section = 'DEFAULT'\n"
+        "    for raw in text.splitlines():\n"
+        "        line = raw.strip()\n"
+        "        if not line or line.startswith(('#', ';')):\n"
+        "            continue\n"
+        "        if line.startswith('[') and line.endswith(']'):\n"
+        "            section = line[1:-1].strip()\n"
+        "            result.setdefault(section, {})\n"
+        "            continue\n"
+        "        k, v = line.split('=', 1)\n"
+        "        result.setdefault(section, {})[k.strip()] = v.strip()\n"
+        "    return result\n",
+        encoding="utf-8",
+    )
+
+    assert _run_pytest(ws).returncode == 0
+    assert _run_pytest(ws, "tests_hidden").returncode == 0

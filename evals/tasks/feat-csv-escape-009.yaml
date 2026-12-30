@@ -1,0 +1,11 @@
+{
+  "id": "feat-csv-escape-009",
+  "repo": "evals/repos/csv-escape",
+  "instruction": "Implement format_csv_row(fields) in src/csv_fmt.py following RFC-4180 quoting rules.",
+  "checks": ["pytest -q"],
+  "hidden_checks": ["pytest -q tests_hidden"],
+  "limits": {
+    "max_steps": 25,
+    "token_cap": 150000
+  }
+}

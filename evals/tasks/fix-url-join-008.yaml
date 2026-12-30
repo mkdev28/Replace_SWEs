@@ -1,0 +1,11 @@
+{
+  "id": "fix-url-join-008",
+  "repo": "evals/repos/url-join",
+  "instruction": "join_url drops path segments or leaves duplicate slashes when joining base URLs and segments. Fix join_url in src/urlutil.py.",
+  "checks": ["pytest -q"],
+  "hidden_checks": ["pytest -q tests_hidden"],
+  "limits": {
+    "max_steps": 25,
+    "token_cap": 150000
+  }
+}

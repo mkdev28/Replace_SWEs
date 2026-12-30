@@ -1,0 +1,11 @@
+{
+  "id": "refactor-ini-parser-010",
+  "repo": "evals/repos/ini-parser",
+  "instruction": "Refactor parse_ini(text) in src/ini.py to support sections, #/; comments, whitespace trimming, and '=' inside values.",
+  "checks": ["pytest -q"],
+  "hidden_checks": ["pytest -q tests_hidden"],
+  "limits": {
+    "max_steps": 25,
+    "token_cap": 150000
+  }
+}
