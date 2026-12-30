@@ -1,0 +1,261 @@
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+from backend.harness.adapters.fake import FakeModelAdapter
+from backend.harness.cli import run_cli
+from backend.harness.context.compaction import (
+    DEFAULT_COMPACTION_WINDOW_TOKENS,
+    CompactionConfig,
+)
+from backend.harness.events.jsonl import read_events
+from backend.harness.loop.runner import run_agent
+from backend.harness.tools import Dispatcher, ReadTool, ToolRegistry
+from backend.harness.tools.finish import FinishTool
+from backend.schemas.config import Limits
+from backend.schemas.events import EventKind
+from backend.schemas.model import ModelReply, ToolCall, Usage
+from backend.schemas.run import RunContext
+from backend.schemas.sandbox import ExecResult
+from tests.unit.loop.fakes import FakePolicy, TaskInput, make_config
+
+
+class _FakeOkSandbox:
+    def __init__(self, name: str = "fake") -> None:
+        self.container_id = "fake_cid"
+        self.container_name = name
+
+    def start(self, workspace: str, image: str = "") -> None:
+        pass
+
+    def probe_writable(self, timeout_s: int = 10) -> None:
+        pass
+
+    def exec(self, cmd: list[str], timeout_s: int) -> ExecResult:
+        return ExecResult(exit_code=0, stdout="ok", stderr="", timed_out=False, duration_s=0.01)
+
+    def stop(self) -> None:
+        pass
+
+
+def test_short_run_does_not_compact_with_6000_window_and_creates_trace_file(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "src").mkdir()
+    (ws / "src" / "main.py").write_text("def hello():\n    return 'hi'\n", encoding="utf-8")
+
+    script = [
+        ModelReply(
+            tool_calls=[ToolCall(id="r1", name="read", args={"path": "src/main.py"})],
+            usage=Usage(input_tokens=150, output_tokens=20),
+            stop_reason="tool_calls",
+        ),
+        ModelReply(
+            tool_calls=[ToolCall(id="f1", name="finish", args={"summary": "short run done"})],
+            usage=Usage(input_tokens=200, output_tokens=20),
+            stop_reason="tool_calls",
+        ),
+    ]
+    script_path = tmp_path / "short.json"
+    script_path.write_text(json.dumps([r.model_dump() for r in script]), encoding="utf-8")
+
+    log_dir = tmp_path / "logs"
+    rc = run_cli(
+        [
+            "--task",
+            "Read src/main.py",
+            "--workspace",
+            str(ws),
+            "--log-dir",
+            str(log_dir),
+            "--script",
+            str(script_path),
+            "--run-id",
+            "short_cli",
+        ],
+        sandbox_factory=lambda name: _FakeOkSandbox(name),
+    )
+    assert rc == 0
+    assert DEFAULT_COMPACTION_WINDOW_TOKENS == 6000
+
+    log_path = log_dir / "short_cli.jsonl"
+    trace_path = log_dir / "short_cli.trace.jsonl"
+    assert trace_path.is_file()
+    events = read_events(log_path)
+    assert not [
+        e for e in events if e.kind == EventKind.CHECKPOINT and e.data.get("stage") == "compact"
+    ]
+    trace_records = [
+        json.loads(ln) for ln in trace_path.read_text(encoding="utf-8").splitlines() if ln.strip()
+    ]
+    assert any(r["record_type"] == "trace" and r["trace_id"] == "short_cli" for r in trace_records)
+    assert any(r["record_type"] == "span" and "cost_usd" in r for r in trace_records)
+
+
+def test_context_builder_keeps_prefix_identical_and_respects_1200_repo_map_budget(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    (ws / "pkg").mkdir(parents=True)
+    for i in range(40):
+        (ws / "pkg" / f"mod_{i:02d}.py").write_text(
+            f"def fn_{i}_long_symbol_name():\n    pass\n", encoding="utf-8"
+        )
+
+    reg = ToolRegistry()
+    reg.register(ReadTool())
+    reg.register(FinishTool())
+    adapter = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="r1", name="read", args={"path": "pkg/mod_00.py"})],
+                usage=Usage(input_tokens=50, output_tokens=10),
+                stop_reason="tool_calls",
+            ),
+            ModelReply(
+                tool_calls=[
+                    ToolCall(
+                        id="f1",
+                        name="finish",
+                        args={
+                            "run_id": "r_ctx",
+                            "task_id": "t1",
+                            "status": "done",
+                            "summary": "ok",
+                        },
+                    )
+                ],
+                usage=Usage(input_tokens=60, output_tokens=10),
+                stop_reason="tool_calls",
+            ),
+        ]
+    )
+    res = run_agent(
+        make_config(tools=["read", "finish"], limits=Limits(max_steps=5)),
+        TaskInput(),
+        RunContext(model=adapter, tools=Dispatcher(reg), policy=FakePolicy()),
+        workspace=str(ws),
+        use_context_builder=True,
+        repo_map_max_chars=1200,
+        repo_map_max_files=80,
+        run_id="r_ctx",
+    )
+    assert res.status == "done"
+    assert len(adapter.calls) == 2
+    assert adapter.calls[0].messages[:2] == adapter.calls[1].messages[:2]
+    repo_map_msg = str(adapter.calls[0].messages[2]["content"])
+    assert "## Repo Map" in repo_map_msg
+    assert len(repo_map_msg) <= 1300
+
+
+def test_cli_enforces_cost_cap_usd_and_compaction_triggers_on_large_history(
+    tmp_path: Path,
+) -> None:
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    (ws / "big.txt").write_text("Z" * 2000, encoding="utf-8")
+
+    # 1. Tiny cost_cap_usd via CLI suspends run as blocked.
+    script = [
+        ModelReply(
+            tool_calls=[ToolCall(id="r1", name="read", args={"path": "big.txt"})],
+            usage=Usage(input_tokens=5000, output_tokens=1000),
+            stop_reason="tool_calls",
+        ),
+        ModelReply(
+            tool_calls=[ToolCall(id="f1", name="finish", args={"summary": "should not reach"})],
+            usage=Usage(input_tokens=100, output_tokens=10),
+            stop_reason="tool_calls",
+        ),
+    ]
+    script_path = tmp_path / "cost_script.json"
+    script_path.write_text(json.dumps([r.model_dump() for r in script]), encoding="utf-8")
+    log_dir = tmp_path / "cost_logs"
+    rc = run_cli(
+        [
+            "--task",
+            "Read big.txt",
+            "--workspace",
+            str(ws),
+            "--log-dir",
+            str(log_dir),
+            "--script",
+            str(script_path),
+            "--model",
+            "openai/gpt-oss-20b",
+            "--cost-cap-usd",
+            "0.0001",
+            "--run-id",
+            "cost_cli",
+        ],
+        sandbox_factory=lambda name: _FakeOkSandbox(name),
+    )
+    assert rc == 1
+    events = read_events(log_dir / "cost_cli.jsonl")
+    assert any(e.kind == EventKind.LIMIT and "cost_cap" in str(e.data) for e in events)
+    assert os.path.exists(log_dir / "cost_cli.trace.jsonl")
+
+    # 2. Compaction triggers when history exceeds 75% of a small context_window_tokens.
+    reg = ToolRegistry()
+    reg.register(ReadTool())
+    reg.register(FinishTool())
+    comp_log = tmp_path / "comp_logs" / "comp.jsonl"
+    from backend.harness.events.jsonl import JsonlEventLogger
+
+    comp_logger = JsonlEventLogger(comp_log, run_id="comp_run", project_id="p1")
+    replies = [
+        ModelReply(
+            tool_calls=[ToolCall(id=f"r_{i}", name="read", args={"path": "big.txt"})],
+            usage=Usage(input_tokens=50, output_tokens=10),
+            stop_reason="tool_calls",
+        )
+        for i in range(4)
+    ] + [
+        ModelReply(
+            tool_calls=[
+                ToolCall(
+                    id="f_end",
+                    name="finish",
+                    args={
+                        "run_id": "comp_run",
+                        "task_id": "t1",
+                        "status": "done",
+                        "summary": "done",
+                    },
+                )
+            ],
+            usage=Usage(input_tokens=50, output_tokens=10),
+            stop_reason="tool_calls",
+        )
+    ]
+    prog_file = tmp_path / "comp_logs" / "comp.progress.md"
+    comp_res = run_agent(
+        make_config(tools=["read", "finish"], limits=Limits(max_steps=10)),
+        TaskInput(),
+        RunContext(
+            model=FakeModelAdapter(replies),
+            tools=Dispatcher(reg),
+            policy=FakePolicy(),
+            events=comp_logger,
+        ),
+        workspace=str(ws),
+        compaction=CompactionConfig(
+            context_window_tokens=400,
+            trigger_ratio=0.75,
+            keep_recent_turns=1,
+            progress_file=prog_file,
+        ),
+        run_id="comp_run",
+    )
+    assert comp_res.status == "done"
+    assert prog_file.is_file()
+    assert any(
+        e.kind == EventKind.CHECKPOINT and e.data.get("stage") == "compact"
+        for e in read_events(comp_log)
+    )
+    assert subprocess.run(["true"], check=False).returncode == 0

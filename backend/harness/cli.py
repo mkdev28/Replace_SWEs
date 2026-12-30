@@ -11,6 +11,10 @@ from pydantic import BaseModel, Field
 
 from backend.harness.adapters.fake import FakeModelAdapter
 from backend.harness.adapters.openai_compat import OpenAICompatibleAdapter
+from backend.harness.context.compaction import (
+    DEFAULT_COMPACTION_WINDOW_TOKENS,
+    CompactionConfig,
+)
 from backend.harness.events.jsonl import JsonlEventLogger
 from backend.harness.loop.runner import run_agent
 from backend.harness.policy.engine import PolicyEngine, load_policy
@@ -35,6 +39,14 @@ from backend.harness.tools import (
 )
 from backend.harness.tools.finish import FinishTool
 from backend.harness.tools.run import RunTool
+from backend.harness.tracing import (
+    JsonlTraceSink,
+    LangfuseSdkSink,
+    LangfuseTracer,
+    TracedEventLogger,
+    TracingConfig,
+)
+from backend.harness.usage import load_prices
 from backend.schemas.config import AgentConfig, Limits
 from backend.schemas.events import EventKind
 from backend.schemas.model import ModelAdapter, ModelReply, ToolCall, Usage
@@ -152,6 +164,18 @@ def _build_parser() -> argparse.ArgumentParser:
         default=None,
         help="Docker sandbox image (defaults to HARNESS_SANDBOX_IMAGE or harness-sandbox:check).",
     )
+    parser.add_argument(
+        "--cost-cap-usd",
+        type=float,
+        default=None,
+        help="Optional per-run USD cost cap.",
+    )
+    parser.add_argument(
+        "--context-window-tokens",
+        type=int,
+        default=DEFAULT_COMPACTION_WINDOW_TOKENS,
+        help="Context window size for compaction (default: 6000, compacts at 75%).",
+    )
     return parser
 
 
@@ -172,6 +196,7 @@ def run_cli(
         if args.log_file is not None
         else log_dir / f"{run_id}.jsonl"
     )
+    trace_path = log_path.with_suffix(".trace.jsonl")
 
     adapter: ModelAdapter
     if args.script is not None:
@@ -209,14 +234,33 @@ def run_cli(
         else DockerSandbox(DockerSandboxConfig(container_name=container_name))
     )
 
-    logger = JsonlEventLogger(
+    prices_path = Path("configs/prices.yaml")
+    prices = load_prices(prices_path) if prices_path.is_file() else None
+    tracing_cfg = TracingConfig(usd_to_inr=prices.usd_to_inr if prices else 95.0)
+    tracer = LangfuseTracer(
+        tracing_cfg,
+        sink=JsonlTraceSink(trace_path, secondary=LangfuseSdkSink(tracing_cfg)),
+    )
+    tracer.start_run(
+        run_id=run_id,
+        project_id=args.project_id,
+        task_id=args.task_id,
+        agent="developer",
+        model=args.model,
+    )
+    raw_logger = JsonlEventLogger(
         log_path,
         run_id=run_id,
         project_id=args.project_id,
     )
+    logger = TracedEventLogger(raw_logger, tracer)
     policy = PolicyEngine(
         load_policy(Path("policies/developer.yaml")),
         workspace=git_ws.worktree_path,
+    )
+    compaction_cfg = CompactionConfig(
+        context_window_tokens=args.context_window_tokens,
+        progress_file=log_path.with_suffix(".progress.md"),
     )
 
     try:
@@ -231,7 +275,7 @@ def run_cli(
             prompt="prompts/developer.md",
             tools=[t.name for t in registry.list_tools()],
             permissions="policies/developer.yaml",
-            limits=Limits(max_steps=args.max_steps),
+            limits=Limits(max_steps=args.max_steps, cost_cap_usd=args.cost_cap_usd),
             checks=[],
             output_model="CliFinishOutput",
         )
@@ -274,6 +318,9 @@ def run_cli(
             git_workspace=git_ws,
             run_id=run_id,
             project_id=args.project_id,
+            prices=prices,
+            compaction=compaction_cfg,
+            use_context_builder=True,
             emit_terminal=False,
         )
     finally:
@@ -291,6 +338,7 @@ def run_cli(
             "branch": git_ws.branch,
         },
     )
+    tracer.flush()
 
     print(
         f"run_id={result.run_id} status={result.status} "

@@ -10,12 +10,13 @@ from backend.harness.context.builder import _group_turns
 from backend.harness.context.trim import estimate_tokens, trim_output
 
 PROGRESS_NOTE_HEADER = "## Progress Note (Compacted History)"
+DEFAULT_COMPACTION_WINDOW_TOKENS = 6000
 
 
 class CompactionConfig(BaseModel):
     """Configuration for H5.6 context compaction and progress-note persistence."""
 
-    context_window_tokens: int = Field(default=16_000, gt=0)
+    context_window_tokens: int = Field(default=DEFAULT_COMPACTION_WINDOW_TOKENS, gt=0)
     trigger_ratio: float = Field(default=0.75, gt=0.0, lt=1.0)
     keep_recent_turns: int = Field(default=6, ge=1)
     progress_file: Path | str | None = None

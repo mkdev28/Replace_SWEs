@@ -840,6 +840,9 @@ def run_agent(
     prices: PriceTable | None = None,
     compaction: CompactionConfig | None = None,
     emit_terminal: bool = True,
+    use_context_builder: bool = False,
+    repo_map_max_chars: int = 1200,
+    repo_map_max_files: int = 80,
 ) -> RunResult:
     """Execute the bounded H5.1 agent loop against an injected RunContext."""
     if initial_state is None:
@@ -869,14 +872,39 @@ def run_agent(
     else:
         resolved_run_id = run_id or f"run_{uuid.uuid4().hex[:8]}"
         task_id = str(getattr(inputs, "task_id", ""))
+        if use_context_builder:
+            from backend.harness.context.builder import (
+                ContextBudgets,
+                ContextBuilder,
+                ContextSections,
+            )
+            from backend.harness.context.repo_map import build_repo_map
+
+            repo_map_text = build_repo_map(
+                workspace,
+                max_chars=repo_map_max_chars,
+                max_files=repo_map_max_files,
+            )
+            built_ctx = ContextBuilder(
+                ContextBudgets(repo_map_chars=repo_map_max_chars)
+            ).build(
+                ContextSections(
+                    agent_rules=_load_system_prompt(config),
+                    task=_format_task_message(config, inputs),
+                    repo_map=repo_map_text,
+                )
+            )
+            initial_messages = built_ctx.messages
+        else:
+            initial_messages = [
+                {"role": "system", "content": _load_system_prompt(config)},
+                {"role": "user", "content": _format_task_message(config, inputs)},
+            ]
         state = LoopState(
             run_id=resolved_run_id,
             task_id=task_id,
             started_at=clock(),
-            messages=[
-                {"role": "system", "content": _load_system_prompt(config)},
-                {"role": "user", "content": _format_task_message(config, inputs)},
-            ],
+            messages=initial_messages,
         )
 
     meter: CostMeter | None = None

@@ -34,6 +34,10 @@ from backend.harness.config import (
     load_agent_config,
     load_models,
 )
+from backend.harness.context.compaction import (
+    DEFAULT_COMPACTION_WINDOW_TOKENS,
+    CompactionConfig,
+)
 from backend.harness.context.trim import estimate_tokens, trim_tool_history
 from backend.harness.events.jsonl import JsonlEventLogger, read_events
 from backend.harness.loop.pacing import ModelPacer
@@ -57,6 +61,13 @@ from backend.harness.tools import (
 )
 from backend.harness.tools.finish import FinishTool
 from backend.harness.tools.run import RunTool
+from backend.harness.tracing import (
+    JsonlTraceSink,
+    LangfuseSdkSink,
+    LangfuseTracer,
+    TracedEventLogger,
+    TracingConfig,
+)
 from backend.harness.usage import CostMeter, format_cost, load_prices
 from backend.schemas.config import AgentConfig, Limits
 from backend.schemas.events import EventKind
@@ -725,7 +736,27 @@ def run_eval_task(
 
     log_dir_resolved = log_dir.resolve()
     log_path = log_dir_resolved / f"{resolved_run_id}.jsonl"
-    logger = JsonlEventLogger(log_path, run_id=resolved_run_id, project_id="first-runs")
+    trace_path = log_dir_resolved / f"{resolved_run_id}.trace.jsonl"
+    tracing_cfg = TracingConfig(usd_to_inr=prices.usd_to_inr)
+    tracer = LangfuseTracer(
+        tracing_cfg,
+        sink=JsonlTraceSink(trace_path, secondary=LangfuseSdkSink(tracing_cfg)),
+    )
+    tracer.start_run(
+        run_id=resolved_run_id,
+        project_id="first-runs",
+        task_id=task.id,
+        agent=loaded.config.name,
+        model=model_id,
+    )
+    logger = TracedEventLogger(
+        JsonlEventLogger(log_path, run_id=resolved_run_id, project_id="first-runs"),
+        tracer,
+    )
+    compaction_cfg = CompactionConfig(
+        context_window_tokens=DEFAULT_COMPACTION_WINDOW_TOKENS,
+        progress_file=log_dir_resolved / f"{resolved_run_id}.progress.md",
+    )
 
     git_ws, repo_root = prepare_run_workspace(
         Path(task.repo),
@@ -805,6 +836,9 @@ def run_eval_task(
             clock=clock,
             max_tokens=model_spec.max_tokens,
             run_id=resolved_run_id,
+            prices=prices,
+            compaction=compaction_cfg,
+            use_context_builder=True,
             emit_terminal=False,
         )
 
@@ -874,6 +908,7 @@ def run_eval_task(
             "reason": run_result.reason,
         },
     )
+    tracer.flush()
 
     last_model_message = ""
     for event in reversed(recorded_events):
