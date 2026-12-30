@@ -541,12 +541,12 @@ def run_cli(
         return 2
 
     run_id = args.run_id or f"run_{uuid.uuid4().hex[:8]}"
-    log_dir = Path(args.log_dir).resolve()
-    log_path = (
-        Path(args.log_file).resolve()
-        if args.log_file is not None
-        else log_dir / f"{run_id}.jsonl"
-    )
+    if args.log_file is not None:
+        log_path = Path(args.log_file).resolve()
+        log_dir = log_path.parent if args.log_dir == ".harness_logs" else Path(args.log_dir).resolve()
+    else:
+        log_dir = Path(args.log_dir).resolve()
+        log_path = log_dir / f"{run_id}.jsonl"
     trace_path = log_path.with_suffix(".trace.jsonl")
 
     adapter = _build_adapter(args, task_instruction=args.task, out=out)
