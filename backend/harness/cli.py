@@ -205,6 +205,7 @@ def run_cli(
         ctx,
         workspace=workspace,
         run_id=run_id,
+        emit_terminal=False,
     )
 
     end_kind = EventKind.DONE if result.status == "done" else EventKind.ERROR

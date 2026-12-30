@@ -777,6 +777,7 @@ def run_eval_task(
             clock=clock,
             max_tokens=model_spec.max_tokens,
             run_id=resolved_run_id,
+            emit_terminal=False,
         )
 
         if run_result.status == "done":

@@ -7,9 +7,10 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
@@ -577,3 +578,31 @@ class GitWorkspace:
 
         if self._owns_parent_temp_dir is not None and self._owns_parent_temp_dir.exists():
             shutil.rmtree(self._owns_parent_temp_dir, ignore_errors=True)
+
+
+def reopen_workspace_from_events(
+    repo_path: str | Path,
+    run_id: str,
+    events: Sequence[Any],
+    *,
+    worktree_dir: str | Path,
+    prefix: str = "run/",
+) -> GitWorkspace:
+    """Reopen an existing run worktree using `base_commit` recorded in `session_started`."""
+    base_commit: str | None = None
+    for ev in events:
+        kind = getattr(ev, "kind", None)
+        kind_val = kind.value if hasattr(kind, "value") else str(kind)
+        if kind_val == "session_started":
+            data = getattr(ev, "data", None) or {}
+            raw_base = data.get("base_commit")
+            if isinstance(raw_base, str) and raw_base.strip():
+                base_commit = raw_base.strip()
+            break
+    return GitWorkspace.reopen(
+        repo_path,
+        run_id,
+        worktree_dir=worktree_dir,
+        base_commit=base_commit,
+        prefix=prefix,
+    )

@@ -8,9 +8,11 @@ from backend.harness.adapters.recorded import (
     RecordedModelAdapter,
     extract_replies_from_events,
 )
+from backend.harness.context.compaction import CompactionConfig
 from backend.harness.events.jsonl import JsonlEventLogger, read_events
 from backend.harness.loop.runner import CheckRunner, run_agent
 from backend.harness.state import RebuiltRunState, rebuild_run_state
+from backend.harness.usage import PriceTable
 from backend.schemas.config import AgentConfig
 from backend.schemas.memory import MemoryStore
 from backend.schemas.policy import Policy
@@ -59,6 +61,8 @@ def _run_replay_with_log(
     max_tokens: int,
     min_call_tokens: int,
     no_progress_threshold: int,
+    compaction: CompactionConfig | None = None,
+    prices: PriceTable | None = None,
 ) -> tuple[RunResult, RebuiltRunState]:
     logger = JsonlEventLogger(
         target_log,
@@ -86,6 +90,8 @@ def _run_replay_with_log(
         no_progress_threshold=no_progress_threshold,
         run_id=replay_run_id,
         project_id=project_id,
+        prices=prices,
+        compaction=compaction,
     )
     replay_events = read_events(target_log)
     return run_result, rebuild_run_state(replay_events)
@@ -110,6 +116,8 @@ def replay_run(
     max_tokens: int = 4096,
     min_call_tokens: int = 16,
     no_progress_threshold: int = 2,
+    compaction: CompactionConfig | None = None,
+    prices: PriceTable | None = None,
 ) -> ReplayResult:
     """Replay a logged run via `RecordedModelAdapter` and compare final states."""
     source_path = Path(log_path)
@@ -145,6 +153,8 @@ def replay_run(
             max_tokens=max_tokens,
             min_call_tokens=min_call_tokens,
             no_progress_threshold=no_progress_threshold,
+            compaction=compaction,
+            prices=prices,
         )
     else:
         with tempfile.TemporaryDirectory(prefix="harness_replay_") as tmp_dir:
@@ -166,6 +176,8 @@ def replay_run(
                 max_tokens=max_tokens,
                 min_call_tokens=min_call_tokens,
                 no_progress_threshold=no_progress_threshold,
+                compaction=compaction,
+                prices=prices,
             )
 
     return ReplayResult(

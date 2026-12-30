@@ -110,6 +110,8 @@ def _state_snapshot(state: LoopState, now_s: float) -> dict[str, Any]:
     return {
         "steps": state.steps,
         "total_tokens": state.total_tokens,
+        "input_tokens": state.input_tokens,
+        "output_tokens": state.output_tokens,
         "elapsed_s": max(0.0, now_s - state.started_at - state.paused_seconds),
         "paused_seconds": state.paused_seconds,
         "nudges": state.nudges,
@@ -117,6 +119,7 @@ def _state_snapshot(state: LoopState, now_s: float) -> dict[str, Any]:
         "failed_finishes": state.failed_finishes,
         "consecutive_same_error": state.consecutive_same_error,
         "last_error": state.last_error,
+        "call_result_counts": dict(state.call_result_counts),
         "total_cost_usd": state.total_cost_usd,
         "budget_warned": state.budget_warned,
     }
@@ -211,9 +214,11 @@ def _finalize_result(
     git_workspace: GitWorkspace | None,
     protected_paths: tuple[str, ...],
     project_id: str,
+    *,
+    emit_terminal: bool = True,
 ) -> RunResult:
     if git_workspace is None:
-        if result.status == "done":
+        if result.status == "done" and emit_terminal:
             _emit(
                 ctx.events,
                 "done",
@@ -286,15 +291,16 @@ def _finalize_result(
                 "step": state.steps,
             },
         )
-        _emit(
-            ctx.events,
-            "done",
-            {
-                "step": state.steps,
-                "status": "completed",
-                "completed_by": state.completed_by,
-            },
-        )
+        if emit_terminal:
+            _emit(
+                ctx.events,
+                "done",
+                {
+                    "step": state.steps,
+                    "status": "completed",
+                    "completed_by": state.completed_by,
+                },
+            )
     return updated
 
 
@@ -703,7 +709,7 @@ def _handle_reply_tools(
                 "commit": commit_sha,
                 "log_position": getattr(ctx.events, "position", None),
                 "changed_files": list(state.changed_files),
-                "loop_state": _state_snapshot(state, time.monotonic()),
+                "loop_state": _state_snapshot(state, clock()),
             },
         )
     return None
@@ -794,6 +800,26 @@ def _try_plain_text_finish(
     return True, done
 
 
+def _resolve_price_model_id(
+    model_name: str,
+    prices: PriceTable,
+    models_path: Path = Path("configs/models.yaml"),
+) -> str:
+    if model_name in prices.models:
+        return model_name
+    if models_path.is_file():
+        from backend.harness.config import ConfigError, load_models
+
+        try:
+            models_cfg = load_models(models_path)
+            spec = models_cfg.models.get(model_name)
+            if spec is not None and spec.model_id in prices.models:
+                return spec.model_id
+        except (ConfigError, OSError, ValueError):
+            return model_name
+    return model_name
+
+
 def run_agent(
     config: AgentConfig,
     inputs: BaseModel,
@@ -813,6 +839,7 @@ def run_agent(
     initial_state: LoopState | None = None,
     prices: PriceTable | None = None,
     compaction: CompactionConfig | None = None,
+    emit_terminal: bool = True,
 ) -> RunResult:
     """Execute the bounded H5.1 agent loop against an injected RunContext."""
     if initial_state is None:
@@ -853,14 +880,18 @@ def run_agent(
         )
 
     meter: CostMeter | None = None
-    if prices is not None and config.model in prices.models:
-        meter = CostMeter(
-            prices,
-            token_cap=config.limits.token_cap,
-            cost_cap_usd=config.limits.cost_cap_usd,
-        )
-        meter.total_input_tokens = state.total_tokens
-        meter.total_cost_usd = state.total_cost_usd
+    price_model_id = config.model
+    if prices is not None:
+        price_model_id = _resolve_price_model_id(config.model, prices)
+        if price_model_id in prices.models:
+            meter = CostMeter(
+                prices,
+                token_cap=config.limits.token_cap,
+                cost_cap_usd=config.limits.cost_cap_usd,
+            )
+            meter.total_input_tokens = state.input_tokens
+            meter.total_output_tokens = state.output_tokens
+            meter.total_cost_usd = state.total_cost_usd
     if git_workspace is not None:
         wt_resolved = git_workspace.worktree_path.resolve()
         ws_resolved = Path(workspace).resolve()
@@ -1083,7 +1114,7 @@ def run_agent(
         state.record_usage(reply.usage)
         call_cost_usd = reply.usage.cost_usd
         if meter is not None:
-            breakdown = meter.record(reply.usage, config.model)
+            breakdown = meter.record(reply.usage, price_model_id)
             if reply.usage.cost_usd == 0.0 and breakdown.cost_usd > 0.0:
                 state.total_cost_usd += breakdown.cost_usd
                 call_cost_usd = breakdown.cost_usd
@@ -1176,6 +1207,7 @@ def run_agent(
                         git_workspace,
                         protected_paths,
                         project_id,
+                        emit_terminal=emit_terminal,
                     )
                 continue
             state.nudges += 1
@@ -1218,4 +1250,5 @@ def run_agent(
                 git_workspace,
                 protected_paths,
                 project_id,
+                emit_terminal=emit_terminal,
             )

@@ -14,6 +14,8 @@ class LoopState:
     messages: list[dict[str, Any]] = field(default_factory=list)
     steps: int = 0
     total_tokens: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
     nudges: int = 0
     consecutive_nudges: int = 0
     failed_finishes: int = 0
@@ -28,6 +30,8 @@ class LoopState:
     budget_warned: bool = False
 
     def record_usage(self, usage: Usage) -> None:
+        self.input_tokens += usage.input_tokens
+        self.output_tokens += usage.output_tokens
         self.total_tokens += usage.input_tokens + usage.output_tokens
         self.total_cost_usd += usage.cost_usd
 
