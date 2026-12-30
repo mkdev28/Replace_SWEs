@@ -390,7 +390,7 @@ def test_cli_sigkill_resume_and_replay_with_real_docker(tmp_path: Path) -> None:
                 ToolCall(
                     id="r_sleep",
                     name="run",
-                    args={"cmd": "python -m pytest tests/dev/test_wait.py"},
+                    args={"cmd": ["python", "-m", "pytest", "tests/dev/test_wait.py"]},
                 )
             ],
             usage=Usage(input_tokens=15, output_tokens=8),
@@ -497,29 +497,10 @@ def test_cli_sigkill_resume_and_replay_with_real_docker(tmp_path: Path) -> None:
     )
     assert old_container not in ps.stdout.splitlines()
 
-    # Run a completed CLI run and verify --replay matches its state offline.
-    normal_log = log_dir / "normal_for_replay.jsonl"
-    normal_out = io.StringIO()
-    rc_normal = run_cli(
-        [
-            "--task",
-            "Read src/app.py and finish",
-            "--workspace",
-            str(repo),
-            "--log-dir",
-            str(log_dir),
-            "--log-file",
-            str(normal_log),
-            "--fake",
-            "--run-id",
-            "normal_for_replay",
-        ],
-        stdout=normal_out,
-    )
-    assert rc_normal == 0, normal_out.getvalue()
+    # Replay the killed-then-resumed log directly via CLI --replay.
     replay_out = io.StringIO()
     rc_replay = run_cli(
-        ["--replay", str(normal_log), "--workspace", str(repo)],
+        ["--replay", str(log_path), "--workspace", str(repo)],
         stdout=replay_out,
     )
     assert rc_replay == 0, replay_out.getvalue()
@@ -645,5 +626,73 @@ def test_cli_saves_limits_and_resume_reuses_them(tmp_path: Path) -> None:
         e.kind == EventKind.LIMIT and "max_steps" in str(e.data)
         for e in events2
     )
+
+
+def test_cli_replay_on_edit_run_starts_from_base_commit(tmp_path: Path) -> None:
+    import io
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    script = [
+        ModelReply(
+            tool_calls=[
+                ToolCall(
+                    id="e1",
+                    name="edit",
+                    args={"path": "src/app.py", "old_text": "x = 1", "new_text": "x = 2"},
+                )
+            ],
+            usage=Usage(input_tokens=10, output_tokens=5),
+            stop_reason="tool_calls",
+        ),
+        ModelReply(
+            tool_calls=[ToolCall(id="f1", name="finish", args={"summary": "edited"})],
+            usage=Usage(input_tokens=10, output_tokens=5),
+            stop_reason="tool_calls",
+        ),
+    ]
+    script_path = tmp_path / "edit_script.json"
+    script_path.write_text(json.dumps([r.model_dump() for r in script]), encoding="utf-8")
+    log_dir = tmp_path / "logs"
+    rc = run_cli(
+        [
+            "--task",
+            "Edit src/app.py",
+            "--workspace",
+            str(repo),
+            "--log-dir",
+            str(log_dir),
+            "--script",
+            str(script_path),
+            "--run-id",
+            "edit_replay_1",
+        ],
+        stdout=io.StringIO(),
+        sandbox_factory=lambda name: _FakeOkSandbox(name),
+    )
+    assert rc == 0
+
+    # Advance main HEAD so HEAD no longer has x = 1; --replay must use base_commit.
+    (repo / "src" / "app.py").write_text("x = 999\n", encoding="utf-8")
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "advance"], cwd=repo, check=True, capture_output=True)
+
+    replay_out = io.StringIO()
+    rc_replay = run_cli(
+        ["--replay", str(log_dir / "edit_replay_1.jsonl"), "--workspace", str(repo)],
+        stdout=replay_out,
+        sandbox_factory=lambda name: _FakeOkSandbox(name),
+    )
+    assert rc_replay == 0, replay_out.getvalue()
+    assert "states_match=True" in replay_out.getvalue()
+
 
 

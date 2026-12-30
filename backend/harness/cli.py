@@ -29,7 +29,9 @@ from backend.harness.sandbox.docker_sandbox import (
     resolve_sandbox_image,
 )
 from backend.harness.sandbox.git_workspace import (
+    GitWorkspace,
     GitWorkspaceError,
+    is_git_repo,
     prepare_run_workspace,
     reopen_workspace_from_events,
 )
@@ -437,6 +439,8 @@ def _run_replay(
     task_id = str(session_data.get("task_id") or args.task_id)
     instruction = str(args.task or session_data.get("instruction") or f"Replay task {task_id}")
     model_name = str(session_data.get("model") or args.model)
+    repo_path = str(session_data.get("repo_path") or args.workspace)
+    base_commit = session_data.get("base_commit")
 
     prices_path = Path("configs/prices.yaml")
     prices = load_prices(prices_path) if prices_path.is_file() else None
@@ -447,7 +451,14 @@ def _run_replay(
     with tempfile.TemporaryDirectory(
         prefix="harness_replay_ws_", ignore_cleanup_errors=True
     ) as tmp_ws:
-        ws_path = Path(tmp_ws)
+        ws_path = Path(tmp_ws) / "ws"
+        git_ws: GitWorkspace | None = None
+        if isinstance(base_commit, str) and base_commit.strip() and is_git_repo(repo_path):
+            replay_wt_id = f"{orig_run_id or 'run'}_replay_{uuid.uuid4().hex[:6]}"
+            git_ws = GitWorkspace.create(repo_path, replay_wt_id, worktree_dir=ws_path)
+            git_ws.restore(base_commit.strip())
+        else:
+            ws_path.mkdir(parents=True, exist_ok=True)
         make_tree_writable_for_container(ws_path)
         container_name = f"harness_{orig_run_id or 'run'}_replay_{uuid.uuid4().hex[:6]}"
         image = resolve_sandbox_image(args.sandbox_image)
@@ -490,12 +501,24 @@ def _run_replay(
             )
         finally:
             sandbox.stop()
+            if git_ws is not None:
+                git_ws.cleanup(force=True)
 
     print(
         f"replay_run_id={res.replay_run_id} states_match={res.states_match} "
         f"replies_replayed={res.replies_replayed}",
         file=out,
     )
+    if not res.states_match:
+        print(
+            f"original=({res.original_state.state}, step={res.original_state.step}, "
+            f"in={res.original_state.input_tokens}, out={res.original_state.output_tokens}, "
+            f"cost={res.original_state.cost_usd}) "
+            f"replayed=({res.replay_state.state}, step={res.replay_state.step}, "
+            f"in={res.replay_state.input_tokens}, out={res.replay_state.output_tokens}, "
+            f"cost={res.replay_state.cost_usd})",
+            file=out,
+        )
     return 0 if res.states_match else 1
 
 
