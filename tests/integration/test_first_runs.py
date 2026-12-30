@@ -187,7 +187,7 @@ def test_dispatcher_passes_all_tool_schemas_to_model(tmp_path: Path) -> None:
     assert res.passed is True
     assert len(captured_tools) == 2
     tool_names = [t["function"]["name"] for t in captured_tools[0]]
-    assert tool_names == ["read", "write", "edit", "search", "run", "finish"]
+    assert tool_names == ["read", "write", "edit", "search", "docs_search", "run", "finish"]
 
 
 def test_run_first_three_offline_passes_all_tasks_with_logs_and_cost(
@@ -741,34 +741,35 @@ def test_task_message_envelope_and_unknown_tool_repair(tmp_path: Path) -> None:
     assert "alpha_tool, beta_tool" in feedback
 
 
-def test_venv_local_sandbox_unwraps_simple_shell_wrappers(tmp_path: Path) -> None:
-    from backend.harness.loop.first_runs import _VenvLocalSandbox
+def test_docker_sandbox_runs_pytest_isolated_in_container(tmp_path: Path) -> None:
+    import uuid
+
+    from backend.harness.sandbox.docker_sandbox import (
+        DockerSandbox,
+        DockerSandboxConfig,
+        make_tree_writable_for_container,
+        resolve_sandbox_image,
+    )
     from backend.harness.tools.run import RunInput
 
     cmd_desc = RunInput.model_json_schema()["properties"]["cmd"]["description"]
     assert "bash -lc" in cmd_desc
 
-    sb = _VenvLocalSandbox()
-    sb.start(str(tmp_path))
+    make_tree_writable_for_container(tmp_path)
+    sb = DockerSandbox(DockerSandboxConfig(container_name=f"harness_sb_{uuid.uuid4().hex[:8]}"))
+    sb.start(str(tmp_path), resolve_sandbox_image())
     try:
-        res_pytest = sb.exec(["bash", "-lc", "pytest --version"], timeout_s=15)
+        sb.probe_writable()
+        res_pytest = sb.exec(["pytest", "--version"], timeout_s=15)
         assert res_pytest.exit_code == 0
         assert "pytest" in (res_pytest.stdout + res_pytest.stderr).lower()
 
-        res_py = sb.exec(["sh", "-c", "python3 -m pytest --version"], timeout_s=15)
-        assert res_py.exit_code == 0
-        assert "pytest" in (res_py.stdout + res_py.stderr).lower()
-
-        res_meta = sb.exec(
-            ["bash", "-lc", "python3 - <<'PY'\nprint('hi')\nPY"],
-            timeout_s=15,
-        )
-        assert res_meta.exit_code == 1
-        assert "argv directly" in res_meta.stderr
+        res_uid = sb.exec(["id", "-u"], timeout_s=15)
+        assert res_uid.exit_code == 0
+        assert res_uid.stdout.strip() == "10001"
 
         res_missing = sb.exec(["definitely_missing_binary_xyz"], timeout_s=15)
-        assert res_missing.exit_code == 127
-        assert "Command not found" in res_missing.stderr
+        assert res_missing.exit_code != 0
     finally:
         sb.stop()
 
