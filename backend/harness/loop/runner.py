@@ -14,6 +14,7 @@ from backend.harness.adapters.openai_compat import (
     ServerError,
 )
 from backend.harness.approvals import ApprovalManager, ApprovalPending
+from backend.harness.context.compaction import CompactionConfig, compact_history
 from backend.harness.context.trim import trim_output, trim_tool_history
 from backend.harness.loop.limits import (
     check_budget_warning,
@@ -811,6 +812,7 @@ def run_agent(
     project_id: str = "",
     initial_state: LoopState | None = None,
     prices: PriceTable | None = None,
+    compaction: CompactionConfig | None = None,
 ) -> RunResult:
     """Execute the bounded H5.1 agent loop against an injected RunContext."""
     if initial_state is None:
@@ -955,6 +957,24 @@ def run_agent(
                 protected_paths,
                 project_id,
             )
+
+        if compaction is not None:
+            compaction_result = compact_history(state.messages, schemas, config=compaction)
+            if compaction_result.compacted:
+                state.messages = compaction_result.messages
+                _emit(
+                    ctx.events,
+                    "checkpoint",
+                    {
+                        "stage": "compact",
+                        "step": state.steps + 1,
+                        "before_tokens": compaction_result.before_tokens,
+                        "after_tokens": compaction_result.after_tokens,
+                        "dropped_turns": compaction_result.dropped_turns,
+                        "kept_turns": compaction_result.kept_turns,
+                        "progress_file": compaction_result.progress_file,
+                    },
+                )
 
         state.steps += 1
         try:
