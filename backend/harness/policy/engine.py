@@ -13,7 +13,7 @@ from backend.schemas.policy import Decision
 
 AuditFn = Callable[[str, ToolCall, Decision], None]
 
-_PATH_TOOLS = frozenset({"read", "search", "write", "edit"})
+_PATH_TOOLS = frozenset({"read", "search", "docs_search", "write", "edit"})
 
 
 class PolicyError(Exception):
@@ -55,6 +55,7 @@ class ToolRules(BaseModel):
 
     read: PathToolRules | None = None
     search: PathToolRules | None = None
+    docs_search: PathToolRules | None = None
     write: PathToolRules | None = None
     edit: PathToolRules | None = None
     run: RunToolRules | None = None
@@ -214,7 +215,7 @@ class PolicyEngine:
             )
 
         raw_path = call.args.get("path")
-        if raw_path is None and call.name in {"read", "search"}:
+        if raw_path is None and call.name in {"read", "search", "docs_search"}:
             raw_path = "."
         if not isinstance(raw_path, str) or not raw_path.strip():
             return Decision(

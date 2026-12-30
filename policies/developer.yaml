@@ -9,6 +9,10 @@
       "allow": ["workspace/**"],
       "deny": ["**/.env", "**/.env.*", "**/*.pem"]
     },
+    "docs_search": {
+      "allow": ["workspace/**"],
+      "deny": ["**/.env", "**/.env.*", "**/*.pem"]
+    },
     "write": {
       "allow": ["workspace/src/**", "workspace/tests/dev/**", "workspace/docs/**"],
       "deny": [
