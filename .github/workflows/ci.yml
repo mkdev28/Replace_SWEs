@@ -16,5 +16,10 @@ jobs:
         run: python -m pip install --upgrade pip && pip install --require-hashes -r requirements.txt
       - name: Lint with ruff
         run: ruff check --extend-exclude scripts .
+      - name: Build Docker sandbox image
+        run: docker build -f docker/sandbox.Dockerfile -t harness-sandbox:check .
       - name: Run tests
-        run: pytest
+        env:
+          RUN_DOCKER_SECURITY: "1"
+          HARNESS_SANDBOX_IMAGE: harness-sandbox:check
+        run: pytest -rs -q

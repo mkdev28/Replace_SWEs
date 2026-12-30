@@ -733,5 +733,18 @@ def test_git_workspace_excludes_pytest_and_python_caches(tmp_path: Path) -> None
         ws.cleanup(force=True)
 
 
+def test_ci_workflow_builds_sandbox_image_and_runs_docker_tests() -> None:
+    import yaml
+
+    ci_data = yaml.safe_load(Path(".github/workflows/ci.yml").read_text(encoding="utf-8"))
+    steps = ci_data["jobs"]["test"]["steps"]
+    runs_text = "\n".join(str(s.get("run", "")) for s in steps)
+    assert "docker/sandbox.Dockerfile" in runs_text
+    assert "harness-sandbox:check" in runs_text
+    test_step = next(s for s in steps if s.get("name") == "Run tests")
+    assert str(test_step["env"]["RUN_DOCKER_SECURITY"]) == "1"
+
+
+
 
 
