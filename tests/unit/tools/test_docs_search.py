@@ -77,3 +77,33 @@ def test_docs_search_caps_long_line_and_total_output_budget(tmp_path: Path) -> N
     for ln in hit_lines:
         _, content = ln.split(": ", 1)
         assert len(content) <= MAX_LINE_CHARS
+
+
+def test_docs_search_policy_allows_missing_path_and_denies_secrets(tmp_path: Path) -> None:
+    from backend.harness.policy.engine import PolicyEngine, load_policy
+    from backend.schemas.model import ToolCall
+
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    policy = load_policy(Path("policies/developer.yaml"))
+    engine = PolicyEngine(policy, workspace=ws)
+
+    # Missing path defaults to "." and is allowed.
+    no_path = engine.check(
+        "developer",
+        ToolCall(id="p1", name="docs_search", args={"pattern": "cost_cap"}),
+    )
+    assert no_path.action == "allow"
+
+    doc_path = engine.check(
+        "developer",
+        ToolCall(id="p2", name="docs_search", args={"pattern": "cost_cap", "path": "docs/guide.md"}),
+    )
+    assert doc_path.action == "allow"
+
+    for secret in (".env", ".env.txt", "certs/key.pem"):
+        denied = engine.check(
+            "developer",
+            ToolCall(id="p3", name="docs_search", args={"pattern": "x", "path": secret}),
+        )
+        assert denied.action == "deny"
