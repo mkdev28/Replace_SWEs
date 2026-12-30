@@ -1,4 +1,4 @@
 # State: developer C
-- Current module: M21 (reopened fixes in review; PR ready to push on `mod/M21-fix-resume`)
-- Next action: Push `mod/M21-fix-resume`, get teammate review, run `python scripts/vault.py accept M21`, then `/h-plan M25`
+- Current module: M25 (in review; PR ready to push on `mod/M25-tracing-tasks-8-10`)
+- Next action: Push `mod/M25-tracing-tasks-8-10`, get teammate review, run `python scripts/vault.py accept M25`, then `/h-plan M26`
 - Blocked on: nothing
