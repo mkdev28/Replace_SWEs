@@ -1010,6 +1010,7 @@ def run_agent(
             "agent": config.name,
             "model": config.model,
             "run_id": resolved_run_id,
+            "limits": config.limits.model_dump(),
         }
         if git_workspace is not None:
             session_data["base_commit"] = git_workspace.base_commit

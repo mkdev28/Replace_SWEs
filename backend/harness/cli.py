@@ -179,6 +179,12 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run-id", default=None, help="Optional explicit run ID.")
     parser.add_argument("--max-steps", type=int, default=15, help="Max agent steps.")
     parser.add_argument(
+        "--token-cap",
+        type=int,
+        default=50_000,
+        help="Max total tokens per run (default: 50000).",
+    )
+    parser.add_argument(
         "--sandbox-image",
         default=None,
         help="Docker sandbox image (defaults to HARNESS_SANDBOX_IMAGE or harness-sandbox:check).",
@@ -329,13 +335,27 @@ def _run_resume(
             sandbox.probe_writable()
 
         registry = _build_registry(sandbox)
+        saved_limits = session_data.get("limits")
+        if isinstance(saved_limits, dict):
+            resumed_limits = Limits(
+                max_steps=int(saved_limits.get("max_steps", args.max_steps)),
+                token_cap=int(saved_limits.get("token_cap", args.token_cap)),
+                wall_seconds=float(saved_limits.get("wall_seconds", Limits().wall_seconds)),
+                cost_cap_usd=saved_limits.get("cost_cap_usd", args.cost_cap_usd),
+            )
+        else:
+            resumed_limits = Limits(
+                max_steps=args.max_steps,
+                token_cap=args.token_cap,
+                cost_cap_usd=args.cost_cap_usd,
+            )
         config = AgentConfig(
             name="developer",
             model=model_name,
             prompt="prompts/developer.md",
             tools=[t.name for t in registry.list_tools()],
             permissions="policies/developer.yaml",
-            limits=Limits(max_steps=args.max_steps, cost_cap_usd=args.cost_cap_usd),
+            limits=resumed_limits,
             checks=[],
             output_model="CliFinishOutput",
         )
@@ -571,7 +591,11 @@ def run_cli(
             prompt="prompts/developer.md",
             tools=[t.name for t in registry.list_tools()],
             permissions="policies/developer.yaml",
-            limits=Limits(max_steps=args.max_steps, cost_cap_usd=args.cost_cap_usd),
+            limits=Limits(
+                max_steps=args.max_steps,
+                token_cap=args.token_cap,
+                cost_cap_usd=args.cost_cap_usd,
+            ),
             checks=[],
             output_model="CliFinishOutput",
         )
@@ -594,6 +618,7 @@ def run_cli(
             "base_commit": git_ws.base_commit,
             "model": args.model,
             "container_name": container_name,
+            "limits": config.limits.model_dump(),
         }
         logger.emit(EventKind.SESSION_STARTED, session_payload, step=0)
         logger.emit(

@@ -525,3 +525,125 @@ def test_cli_sigkill_resume_and_replay_with_real_docker(tmp_path: Path) -> None:
     assert rc_replay == 0, replay_out.getvalue()
     assert "states_match=True" in replay_out.getvalue()
 
+
+def test_cli_saves_limits_and_resume_reuses_them(tmp_path: Path) -> None:
+    import io
+
+    from backend.harness.events.jsonl import JsonlEventLogger
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    log_dir = tmp_path / "logs"
+    # First run sets explicit limits (max_steps=2, token_cap=1234, cost_cap_usd=0.05) and hits max_steps=1?
+    # Better: simulate interrupted run with 1 step_checkpoint and saved limits max_steps=2, token_cap=1234, cost_cap_usd=0.05.
+    run_id = "limits_resume_1"
+    script1 = [
+        ModelReply(
+            tool_calls=[
+                ToolCall(
+                    id="w1",
+                    name="write",
+                    args={"path": "src/a.py", "content": "a = 1\n"},
+                )
+            ],
+            usage=Usage(input_tokens=10, output_tokens=5),
+            stop_reason="tool_calls",
+        ),
+        ModelReply(
+            tool_calls=[ToolCall(id="r1", name="read", args={"path": "src/a.py"})],
+            usage=Usage(input_tokens=10, output_tokens=5),
+            stop_reason="tool_calls",
+        ),
+    ]
+    script1_path = tmp_path / "script1.json"
+    script1_path.write_text(json.dumps([r.model_dump() for r in script1]), encoding="utf-8")
+    rc1 = run_cli(
+        [
+            "--task",
+            "Write src/a.py",
+            "--workspace",
+            str(repo),
+            "--log-dir",
+            str(log_dir),
+            "--script",
+            str(script1_path),
+            "--max-steps",
+            "2",
+            "--token-cap",
+            "1234",
+            "--cost-cap-usd",
+            "0.05",
+            "--run-id",
+            run_id,
+        ],
+        stdout=io.StringIO(),
+        sandbox_factory=lambda name: _FakeOkSandbox(name),
+    )
+    assert rc1 == 1
+    log_path = log_dir / f"{run_id}.jsonl"
+    events1 = read_events(log_path)
+    session_ev = next(e for e in events1 if e.kind == EventKind.SESSION_STARTED)
+    assert session_ev.data["limits"]["max_steps"] == 2
+    assert session_ev.data["limits"]["token_cap"] == 1234
+    assert session_ev.data["limits"]["cost_cap_usd"] == 0.05
+
+    # Simulate an interrupted log at step 1 (remove the terminal LIMIT/ERROR events).
+    kept = [e for e in events1 if e.kind not in {EventKind.LIMIT, EventKind.ERROR, EventKind.DONE}]
+    # Drop the second step so step=1 remains.
+    trimmed_events = []
+    for ev in kept:
+        trimmed_events.append(ev)
+        if ev.kind == EventKind.CHECKPOINT and ev.data.get("stage") == "step_checkpoint":
+            break
+    log_path.write_text("", encoding="utf-8")
+    relogger = JsonlEventLogger(log_path, run_id=run_id, project_id="local")
+    for ev in trimmed_events:
+        relogger.emit(ev.kind, ev.data, step=ev.step)
+
+    # Resume WITHOUT --max-steps, --token-cap, or --cost-cap-usd;
+    # reused max_steps=2 must stop after 1 more step (total 2 steps) instead of running to 15.
+    resume_script = [
+        ModelReply(
+            tool_calls=[ToolCall(id="r2", name="read", args={"path": "src/a.py"})],
+            usage=Usage(input_tokens=10, output_tokens=5),
+            stop_reason="tool_calls",
+        ),
+        ModelReply(
+            tool_calls=[ToolCall(id="f_later", name="finish", args={"summary": "too late"})],
+            usage=Usage(input_tokens=10, output_tokens=5),
+            stop_reason="tool_calls",
+        ),
+    ]
+    resume_script_path = tmp_path / "resume_limits.json"
+    resume_script_path.write_text(
+        json.dumps([r.model_dump() for r in resume_script]), encoding="utf-8"
+    )
+    out2 = io.StringIO()
+    rc2 = run_cli(
+        [
+            "--resume",
+            str(log_path),
+            "--script",
+            str(resume_script_path),
+            "--workspace",
+            str(repo),
+        ],
+        stdout=out2,
+        sandbox_factory=lambda name: _FakeOkSandbox(name),
+    )
+    assert rc2 == 1
+    events2 = read_events(log_path)
+    assert any(
+        e.kind == EventKind.LIMIT and "max_steps" in str(e.data)
+        for e in events2
+    )
+
+
