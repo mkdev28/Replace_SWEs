@@ -38,9 +38,17 @@ from backend.harness.context.trim import estimate_tokens, trim_tool_history
 from backend.harness.events.jsonl import JsonlEventLogger, read_events
 from backend.harness.loop.pacing import ModelPacer
 from backend.harness.loop.runner import run_agent
-from backend.harness.sandbox.local import LocalSandbox
+from backend.harness.policy.engine import PolicyEngine, load_policy
+from backend.harness.sandbox.docker_sandbox import (
+    DockerSandbox,
+    DockerSandboxConfig,
+    make_tree_writable_for_container,
+    resolve_sandbox_image,
+)
+from backend.harness.sandbox.git_workspace import prepare_run_workspace
 from backend.harness.tools import (
     Dispatcher,
+    DocsSearchTool,
     EditTool,
     ReadTool,
     SearchTool,
@@ -53,8 +61,8 @@ from backend.harness.usage import CostMeter, format_cost, load_prices
 from backend.schemas.config import AgentConfig, Limits
 from backend.schemas.events import EventKind
 from backend.schemas.model import ModelAdapter, ModelReply, ToolCall, Usage
-from backend.schemas.policy import Decision
 from backend.schemas.run import RunContext, RunResult
+from backend.schemas.sandbox import Sandbox
 
 FIRST_THREE_TASKS: tuple[str, ...] = (
     "fix-pagination-001",
@@ -149,69 +157,6 @@ class ModelComparison(BaseModel):
     total_duration_s: float
     tasks_not_run: list[str] = Field(default_factory=list)
     stopped_reason: str = ""
-
-
-_SHELL_META = ("|", ";", "&&", "||", "<<", ">>", ">", "<", "`", "$(", "\n")
-
-
-class _VenvLocalSandbox(LocalSandbox):
-    """LocalSandbox that maps pytest/python/pip (and simple bash/sh wrappers) to active venv."""
-
-    def exec(self, cmd: list[str], timeout_s: int):  # type: ignore[override]
-        from backend.schemas.sandbox import ExecResult
-
-        resolved = list(cmd)
-        if (
-            len(resolved) == 3
-            and resolved[0] in ("bash", "sh")
-            and resolved[1] in ("-c", "-lc")
-        ):
-            script = resolved[2]
-            if any(tok in script for tok in _SHELL_META):
-                return ExecResult(
-                    exit_code=1,
-                    stdout="",
-                    stderr=(
-                        "Shell wrappers with operators/heredocs are not supported here. "
-                        'Pass command argv directly, e.g. ["pytest", "-q"].'
-                    ),
-                )
-            try:
-                parsed = shlex.split(script)
-            except ValueError as exc:
-                return ExecResult(
-                    exit_code=1,
-                    stdout="",
-                    stderr=f"Invalid shell command string: {exc}",
-                )
-            if parsed:
-                resolved = parsed
-
-        if resolved:
-            if resolved[0] == "pytest":
-                resolved = [sys.executable, "-m", "pytest", *resolved[1:]]
-            elif resolved[0] in ("python", "python3"):
-                resolved = [sys.executable, *resolved[1:]]
-            elif resolved[0] == "pip":
-                resolved = [sys.executable, "-m", "pip", *resolved[1:]]
-        try:
-            return super().exec(resolved, timeout_s)
-        except FileNotFoundError:
-            return ExecResult(
-                exit_code=127,
-                stdout="",
-                stderr=(
-                    f"Command not found: '{resolved[0]}'. "
-                    "Use `read`/`search` tools to inspect files, or run `pytest`/`python`."
-                ),
-            )
-
-
-class _AllowAllPolicy:
-    """Permissive P1 placeholder policy until M14 policy engine is wired."""
-
-    def check(self, agent: str, call: ToolCall) -> Decision:
-        return Decision(action="allow")
 
 
 class _PacedTrimmingAdapter:
@@ -507,17 +452,18 @@ def _to_check_specs(commands: Sequence[str]) -> list[CheckSpec]:
         if not parts:
             continue
         if parts[0] == "pytest":
-            parts = [sys.executable, "-m", "pytest", *parts[1:]]
+            parts = ["python", "-m", "pytest", "-o", "cache_dir=/tmp/.pytest_cache", *parts[1:]]
         specs.append(CheckSpec(name=raw_cmd, cmd=parts))
     return specs
 
 
-def _build_eval_registry(sandbox: LocalSandbox) -> ToolRegistry:
+def _build_eval_registry(sandbox: Sandbox) -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(ReadTool())
     registry.register(WriteTool())
     registry.register(EditTool())
     registry.register(SearchTool())
+    registry.register(DocsSearchTool())
     registry.register(RunTool(sandbox))
     registry.register(FinishTool(output_model=CliFinishOutput))
     return registry
@@ -528,29 +474,47 @@ def _evaluate_hidden_checks(
     task: EvalTaskSpec,
     modified_workspace: Path,
     evals_root: Path,
+    sandbox_factory: Callable[[str], Sandbox] | None = None,
+    sandbox_image: str | None = None,
 ) -> bool | None:
-    """Copy final workspace into a fresh sandbox, run hidden tests.
+    """Copy final workspace into a fresh Docker sandbox, run hidden tests.
 
     Returns:
       True  - hidden checks executed and all passed.
       False - hidden checks executed and at least one failed.
       None  - hidden checks could not execute (infrastructure/missing hidden dir).
     """
+    import tempfile
+
     hidden_src = (evals_root / "hidden" / task.id).resolve()
     if not hidden_src.is_dir():
         return None
 
-    verify_sandbox = _VenvLocalSandbox()
+    image = resolve_sandbox_image(sandbox_image)
+    verify_sandbox: Sandbox = (
+        sandbox_factory(f"harness_hidden_{task.id}_{uuid.uuid4().hex[:6]}")
+        if sandbox_factory is not None
+        else DockerSandbox()
+    )
     try:
-        verify_sandbox.start(str(modified_workspace))
-        if verify_sandbox.work_dir is None:
-            return None
-        shutil.copytree(hidden_src, verify_sandbox.work_dir / "tests_hidden")
-        hidden_specs = _to_check_specs(task.hidden_checks or ["pytest -q tests_hidden"])
-        results = run_checks(hidden_specs, verify_sandbox)
-        if not results:
-            return None
-        return all(r.passed for r in results)
+        with tempfile.TemporaryDirectory(
+            prefix="harness_hidden_", ignore_cleanup_errors=True
+        ) as tmp_dir:
+            verify_ws = Path(tmp_dir) / "workspace"
+            shutil.copytree(
+                modified_workspace,
+                verify_ws,
+                ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".pytest_cache"),
+                symlinks=False,
+            )
+            shutil.copytree(hidden_src, verify_ws / "tests_hidden")
+            make_tree_writable_for_container(verify_ws)
+            verify_sandbox.start(str(verify_ws), image)
+            hidden_specs = _to_check_specs(task.hidden_checks or ["pytest -q tests_hidden"])
+            results = run_checks(hidden_specs, verify_sandbox)
+            if not results:
+                return None
+            return all(r.passed for r in results)
     except Exception:
         logger.exception("Hidden check execution failed for task %s", task.id)
         return None
@@ -563,13 +527,20 @@ def _verify_hidden_tests(
     task: EvalTaskSpec,
     modified_workspace: Path,
     evals_root: Path,
+    sandbox_factory: Callable[[str], Sandbox] | None = None,
+    sandbox_image: str | None = None,
 ) -> bool:
     """Copy final modified workspace into a fresh sandbox, mount hidden tests, and run them."""
-    return _evaluate_hidden_checks(
-        task=task,
-        modified_workspace=modified_workspace,
-        evals_root=evals_root,
-    ) is True
+    return (
+        _evaluate_hidden_checks(
+            task=task,
+            modified_workspace=modified_workspace,
+            evals_root=evals_root,
+            sandbox_factory=sandbox_factory,
+            sandbox_image=sandbox_image,
+        )
+        is True
+    )
 
 
 def _compute_code_correct(
@@ -667,6 +638,8 @@ def run_eval_task(
     sleep_fn: Callable[[float], None] = time.sleep,
     call_report_out: TextIO | None = None,
     run_id: str | None = None,
+    sandbox_factory: Callable[[str], Sandbox] | None = None,
+    sandbox_image: str | None = None,
 ) -> FirstRunResult:
     """Run one eval task end-to-end and verify hidden tests in a separate sandbox."""
     started = clock()
@@ -737,30 +710,71 @@ def run_eval_task(
         output_model="CliFinishOutput",
     )
 
-    log_path = log_dir / f"{resolved_run_id}.jsonl"
+    log_dir_resolved = log_dir.resolve()
+    log_path = log_dir_resolved / f"{resolved_run_id}.jsonl"
     logger = JsonlEventLogger(log_path, run_id=resolved_run_id, project_id="first-runs")
+
+    git_ws, repo_root = prepare_run_workspace(
+        Path(task.repo),
+        resolved_run_id,
+        worktrees_root=log_dir_resolved / "worktrees",
+        log_dir=log_dir_resolved,
+        always_copy=True,
+    )
+    make_tree_writable_for_container(git_ws.worktree_path)
+    container_name = f"harness_{resolved_run_id}"
+    image = resolve_sandbox_image(sandbox_image)
+    agent_sandbox: Sandbox = (
+        sandbox_factory(container_name)
+        if sandbox_factory is not None
+        else DockerSandbox(DockerSandboxConfig(container_name=container_name))
+    )
+    policy = PolicyEngine(
+        load_policy(Path(loaded.config.permissions)),
+        workspace=git_ws.worktree_path,
+    )
+
     logger.emit(
         EventKind.SESSION_STARTED,
-        {"task_id": task.id, "model_alias": model_alias, "model_id": model_id},
+        {
+            "task_id": task.id,
+            "model_alias": model_alias,
+            "model_id": model_id,
+            "repo_path": str(repo_root),
+            "worktree_path": str(git_ws.worktree_path),
+            "branch": git_ws.branch,
+            "base_commit": git_ws.base_commit,
+            "container_name": container_name,
+        },
         step=0,
     )
 
-    agent_sandbox = _VenvLocalSandbox()
     visible_passed = False
     visible_executed = False
     hidden_result: bool | None = None
     run_result: RunResult
 
     try:
-        agent_sandbox.start(str(Path(task.repo).resolve()))
-        if agent_sandbox.work_dir is None:
-            raise RuntimeError("Failed to start LocalSandbox workspace.")
-        workspace_str = str(agent_sandbox.work_dir)
+        agent_sandbox.start(str(git_ws.worktree_path), image)
+        if hasattr(agent_sandbox, "probe_writable"):
+            agent_sandbox.probe_writable()
+        logger.emit(
+            EventKind.CHECKPOINT,
+            {
+                "stage": "sandbox_started",
+                "step": 0,
+                "container_name": container_name,
+                "container_id": getattr(agent_sandbox, "container_id", None),
+            },
+            step=0,
+        )
+
+        workspace_str = str(git_ws.worktree_path)
         registry = _build_eval_registry(agent_sandbox)
         ctx = RunContext(
             model=tracked_adapter,
             tools=Dispatcher(registry),
-            policy=_AllowAllPolicy(),
+            policy=policy,
             sandbox=agent_sandbox,
             events=logger,
         )
@@ -770,6 +784,7 @@ def run_eval_task(
             inputs,
             ctx,
             workspace=workspace_str,
+            git_workspace=git_ws,
             check_runner=lambda _cmds, sb: (
                 run_checks(check_specs, sb) if sb is not None else []
             ),
@@ -796,11 +811,18 @@ def run_eval_task(
 
         hidden_result = _evaluate_hidden_checks(
             task=task,
-            modified_workspace=agent_sandbox.work_dir,
+            modified_workspace=git_ws.worktree_path,
             evals_root=evals_root,
+            sandbox_factory=sandbox_factory,
+            sandbox_image=sandbox_image,
         )
     finally:
         agent_sandbox.stop()
+        if hidden_result is not None:
+            try:
+                git_ws.cleanup(force=True)
+            except Exception as exc:  # noqa: BLE001 - best-effort cleanup of container-owned cache
+                logging.getLogger(__name__).warning("Worktree cleanup warning for %s: %s", task.id, exc)
 
     hidden_passed = hidden_result is True
     code_correct = _compute_code_correct(

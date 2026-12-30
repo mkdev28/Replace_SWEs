@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 import time
@@ -7,6 +8,16 @@ from pathlib import Path
 
 from backend.harness.sandbox.local import SandboxCrashedError
 from backend.schemas.sandbox import ExecResult
+
+DEFAULT_SANDBOX_IMAGE = "harness-sandbox:check"
+
+
+def resolve_sandbox_image(explicit: str | None = None) -> str:
+    """Return configured Docker sandbox image, defaulting to DEFAULT_SANDBOX_IMAGE."""
+    if explicit and explicit.strip():
+        return explicit.strip()
+    env_img = os.environ.get("HARNESS_SANDBOX_IMAGE", "").strip()
+    return env_img or DEFAULT_SANDBOX_IMAGE
 
 _CONTAINER_CRASH_RE = re.compile(
     r"(no such container|is not running|cannot exec in a stopped state|container .* not found)",
@@ -72,6 +83,39 @@ class DockerSandboxConfig:
     tmpfs_size: str = "128m"
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS
     start_timeout_s: int = 30
+    container_name: str | None = None
+
+
+def remove_container(
+    name_or_id: str,
+    *,
+    runner: CommandRunner | None = None,
+    timeout_s: int = 30,
+) -> None:
+    """Force-remove a Docker container by name or ID, ignoring missing containers."""
+    target = name_or_id.strip()
+    if not target:
+        return
+    run_fn = runner or _default_runner
+    run_fn(["docker", "rm", "-f", target], timeout_s)
+
+
+def make_tree_writable_for_container(root: Path) -> None:
+    """Ensure copied/worktree files are writable by uid 10001 inside Docker."""
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        dp = Path(dirpath)
+        try:
+            dp.chmod(dp.stat().st_mode | 0o777)
+        except OSError:
+            pass
+        for name in filenames:
+            fp = dp / name
+            if fp.is_symlink():
+                continue
+            try:
+                fp.chmod(fp.stat().st_mode | 0o666)
+            except OSError:
+                pass
 
 
 class DockerSandbox:
@@ -91,6 +135,22 @@ class DockerSandbox:
     def container_id(self) -> str | None:
         return self._container_id
 
+    @property
+    def container_name(self) -> str | None:
+        return self._config.container_name
+
+    def probe_writable(self, timeout_s: int = 10) -> None:
+        """Verify uid 10001 can create and delete a file in /workspace."""
+        res = self.exec(
+            ["sh", "-c", "touch /workspace/.harness_write_probe && rm -f /workspace/.harness_write_probe"],
+            timeout_s,
+        )
+        if res.timed_out or res.exit_code != 0:
+            detail = res.stderr.strip() or res.stdout.strip() or f"exit {res.exit_code}"
+            raise RuntimeError(
+                f"Docker workspace is not writable by uid {self._config.user}: {detail}"
+            )
+
     def build_run_command(self, workspace: str, image: str) -> list[str]:
         """Build the hardened `docker run -d` command for `workspace` and `image`."""
         ws_root = Path(workspace).resolve()
@@ -102,22 +162,28 @@ class DockerSandbox:
             "docker",
             "run",
             "-d",
-            "--read-only",
-            "--tmpfs",
-            f"/tmp:rw,noexec,nosuid,size={cfg.tmpfs_size}",
-            "--user",
-            cfg.user,
-            "--cap-drop=ALL",
-            "--security-opt=no-new-privileges:true",
-            f"--network={cfg.network_mode}",
-            f"--cpus={cfg.cpus}",
-            f"--memory={cfg.memory}",
-            f"--pids-limit={cfg.pids_limit}",
-            "-w",
-            "/workspace",
-            "-v",
-            f"{ws_root}:/workspace:rw",
         ]
+        if cfg.container_name:
+            cmd.extend(["--name", cfg.container_name])
+        cmd.extend(
+            [
+                "--read-only",
+                "--tmpfs",
+                f"/tmp:rw,noexec,nosuid,size={cfg.tmpfs_size}",
+                "--user",
+                cfg.user,
+                "--cap-drop=ALL",
+                "--security-opt=no-new-privileges:true",
+                f"--network={cfg.network_mode}",
+                f"--cpus={cfg.cpus}",
+                f"--memory={cfg.memory}",
+                f"--pids-limit={cfg.pids_limit}",
+                "-w",
+                "/workspace",
+                "-v",
+                f"{ws_root}:/workspace:rw",
+            ]
+        )
 
         for rel in cfg.protected_paths:
             rel_path = Path(rel)
