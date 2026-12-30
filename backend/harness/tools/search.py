@@ -1,13 +1,16 @@
-import os
 import re
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from backend.harness.tools.path_guard import resolve_workspace_path
+from backend.harness.tools.path_guard import (
+    DEFAULT_SKIP_DIRS,
+    iter_safe_workspace_files,
+    resolve_workspace_path,
+)
 from backend.schemas.tool import ToolResult
 
-SKIP_DIRS = {".git", ".venv", "__pycache__", "node_modules"}
+SKIP_DIRS = set(DEFAULT_SKIP_DIRS)
 
 
 class SearchInput(BaseModel):
@@ -18,15 +21,9 @@ class SearchInput(BaseModel):
     max_hits: int = Field(default=50, ge=1, le=200)
 
 
-def _iter_files(target: Path) -> list[Path]:
-    if target.is_file():
-        return [target]
-    files: list[Path] = []
-    for root_dir, dirnames, filenames in os.walk(target):
-        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
-        for name in sorted(filenames):
-            files.append(Path(root_dir) / name)
-    return files
+def _iter_files(target: Path, ws_root: Path | None = None) -> list[Path]:
+    root = ws_root if ws_root is not None else target
+    return iter_safe_workspace_files(target, root, skip_dirs=frozenset(SKIP_DIRS))
 
 
 def _is_binary(path: Path) -> bool:
@@ -66,7 +63,7 @@ class SearchTool:
         hits: list[str] = []
         truncated = False
 
-        for file_path in _iter_files(target):
+        for file_path in iter_safe_workspace_files(target, ws_root):
             if _is_binary(file_path):
                 continue
             rel = file_path.relative_to(ws_root).as_posix()
