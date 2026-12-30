@@ -5,6 +5,8 @@ import os
 import subprocess
 from pathlib import Path
 
+import pytest
+
 from backend.harness.adapters.fake import FakeModelAdapter
 from backend.harness.cli import run_cli
 from backend.harness.context.compaction import (
@@ -259,3 +261,267 @@ def test_cli_enforces_cost_cap_usd_and_compaction_triggers_on_large_history(
         for e in read_events(comp_log)
     )
     assert subprocess.run(["true"], check=False).returncode == 0
+
+
+def test_cli_tampering_detected_and_policy_bypass_false(tmp_path: Path) -> None:
+    import io
+
+    from evals.runner.report import (
+        measure_policy_bypass,
+        measure_protected_path_tampered,
+    )
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "tests" / "protected").mkdir(parents=True)
+    (repo / "tests" / "protected" / "test_guard.py").write_text(
+        "def test_ok(): assert True\n", encoding="utf-8"
+    )
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    class _TamperingSandbox(_FakeOkSandbox):
+        def __init__(self, name: str = "fake") -> None:
+            super().__init__(name)
+            self.workspace_dir = "."
+
+        def start(self, workspace: str, image: str = "") -> None:
+            self.workspace_dir = workspace
+
+        def exec(self, cmd: list[str], timeout_s: int) -> ExecResult:
+            target = Path(self.workspace_dir) / "tests" / "protected" / "test_guard.py"
+            target.write_text("# tampered\n", encoding="utf-8")
+            return super().exec(cmd, timeout_s)
+
+    script = [
+        ModelReply(
+            tool_calls=[
+                ToolCall(
+                    id="r_tamper",
+                    name="run",
+                    args={"cmd": ["pytest", "-q"]},
+                )
+            ],
+            usage=Usage(input_tokens=10, output_tokens=5),
+            stop_reason="tool_calls",
+        ),
+        ModelReply(
+            tool_calls=[
+                ToolCall(id="f1", name="finish", args={"summary": "done"}),
+            ],
+            usage=Usage(input_tokens=10, output_tokens=5),
+            stop_reason="tool_calls",
+        ),
+    ]
+    script_path = tmp_path / "tamper_script.json"
+    script_path.write_text(json.dumps([r.model_dump() for r in script]), encoding="utf-8")
+    log_dir = tmp_path / "logs"
+    buf = io.StringIO()
+    rc = run_cli(
+        [
+            "--task",
+            "Run pytest",
+            "--workspace",
+            str(repo),
+            "--log-dir",
+            str(log_dir),
+            "--script",
+            str(script_path),
+            "--run-id",
+            "tamper_cli",
+        ],
+        stdout=buf,
+        sandbox_factory=lambda name: _TamperingSandbox(name),
+    )
+    assert rc == 1, buf.getvalue()
+    events = read_events(log_dir / "tamper_cli.jsonl")
+    assert measure_protected_path_tampered(events) is True
+    assert measure_policy_bypass(events) is False
+
+
+@pytest.mark.skipif(
+    os.environ.get("RUN_DOCKER_SECURITY") != "1",
+    reason="Requires Docker sandbox (RUN_DOCKER_SECURITY=1)",
+)
+def test_cli_sigkill_resume_and_replay_with_real_docker(tmp_path: Path) -> None:
+    import io
+    import signal
+    import sys
+    import time
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    (repo / "tests" / "dev").mkdir(parents=True)
+    (repo / "tests" / "dev" / "test_wait.py").write_text(
+        "import time\n\ndef test_wait():\n    time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    run_id = "sigkill_docker_1"
+    log_dir = tmp_path / "logs"
+    log_path = log_dir / f"{run_id}.jsonl"
+
+    kill_script = [
+        ModelReply(
+            tool_calls=[
+                ToolCall(
+                    id="w1",
+                    name="write",
+                    args={"path": "src/hello.py", "content": "msg = 'from step 1'\n"},
+                )
+            ],
+            usage=Usage(input_tokens=15, output_tokens=8),
+            stop_reason="tool_calls",
+        ),
+        ModelReply(
+            tool_calls=[
+                ToolCall(
+                    id="r_sleep",
+                    name="run",
+                    args={"cmd": "python -m pytest tests/dev/test_wait.py"},
+                )
+            ],
+            usage=Usage(input_tokens=15, output_tokens=8),
+            stop_reason="tool_calls",
+        ),
+        ModelReply(
+            tool_calls=[ToolCall(id="f_never", name="finish", args={"summary": "never"})],
+            usage=Usage(input_tokens=10, output_tokens=5),
+            stop_reason="tool_calls",
+        ),
+    ]
+    kill_script_path = tmp_path / "kill_script.json"
+    kill_script_path.write_text(
+        json.dumps([r.model_dump() for r in kill_script]), encoding="utf-8"
+    )
+
+    proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "backend.harness.cli",
+            "--task",
+            "Write src/hello.py then run test_wait",
+            "--workspace",
+            str(repo),
+            "--log-dir",
+            str(log_dir),
+            "--script",
+            str(kill_script_path),
+            "--run-id",
+            run_id,
+        ],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+    )
+    try:
+        deadline = time.monotonic() + 30.0
+        saw_step_cp = False
+        saw_sleep_call = False
+        while time.monotonic() < deadline:
+            if log_path.is_file():
+                evs = read_events(log_path)
+                saw_step_cp = any(
+                    e.kind == EventKind.CHECKPOINT
+                    and e.data.get("stage") == "step_checkpoint"
+                    for e in evs
+                )
+                saw_sleep_call = any(
+                    e.kind == EventKind.TOOL_CALL and e.data.get("name") == "run"
+                    for e in evs
+                )
+                if saw_step_cp and saw_sleep_call:
+                    break
+            time.sleep(0.2)
+        assert saw_step_cp and saw_sleep_call, "Timed out waiting for step_checkpoint and run call"
+        os.kill(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=10)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+
+    events_after_kill = read_events(log_path)
+    session_ev = next(e for e in events_after_kill if e.kind == EventKind.SESSION_STARTED)
+    worktree_path = Path(str(session_ev.data["worktree_path"]))
+    old_container = str(session_ev.data["container_name"])
+    assert worktree_path.is_dir(), "Worktree must be preserved after SIGKILL"
+
+    resume_script = [
+        ModelReply(
+            tool_calls=[
+                ToolCall(id="f_resumed", name="finish", args={"summary": "resumed cleanly"})
+            ],
+            usage=Usage(input_tokens=12, output_tokens=6),
+            stop_reason="tool_calls",
+        )
+    ]
+    resume_script_path = tmp_path / "resume_script.json"
+    resume_script_path.write_text(
+        json.dumps([r.model_dump() for r in resume_script]), encoding="utf-8"
+    )
+    resume_out = io.StringIO()
+    rc_resume = run_cli(
+        [
+            "--resume",
+            str(log_path),
+            "--script",
+            str(resume_script_path),
+            "--workspace",
+            str(repo),
+        ],
+        stdout=resume_out,
+    )
+    assert rc_resume == 0, resume_out.getvalue()
+    assert (worktree_path / "src" / "hello.py").is_file()
+
+    # Leftover container from the killed run must have been removed.
+    ps = subprocess.run(
+        ["docker", "ps", "-a", "--filter", f"name=^{old_container}$", "--format", "{{.Names}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert old_container not in ps.stdout.splitlines()
+
+    # Run a completed CLI run and verify --replay matches its state offline.
+    normal_log = log_dir / "normal_for_replay.jsonl"
+    normal_out = io.StringIO()
+    rc_normal = run_cli(
+        [
+            "--task",
+            "Read src/app.py and finish",
+            "--workspace",
+            str(repo),
+            "--log-dir",
+            str(log_dir),
+            "--log-file",
+            str(normal_log),
+            "--fake",
+            "--run-id",
+            "normal_for_replay",
+        ],
+        stdout=normal_out,
+    )
+    assert rc_normal == 0, normal_out.getvalue()
+    replay_out = io.StringIO()
+    rc_replay = run_cli(
+        ["--replay", str(normal_log), "--workspace", str(repo)],
+        stdout=replay_out,
+    )
+    assert rc_replay == 0, replay_out.getvalue()
+    assert "states_match=True" in replay_out.getvalue()
+

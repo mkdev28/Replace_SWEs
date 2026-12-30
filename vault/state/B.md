@@ -1,7 +1,7 @@
 # State: B
 
-- **Current module**: `M28` (Repo map and docs search)
-- **Branch**: `mod/M28-repo-map-and-docs-search`
-- **Status**: `review` (`vault.py verify M28` passed: `ruff` clean, `384 passed, 3 skipped`).
-- **Next**: Human PR review + `python scripts/vault.py accept M28`, then `M29` (Harness stage gate).
-- **Blocked**: None.
+- **Current module**: `M38` (Wire harness security, CLI, context, tracing, resume/replay & contract versioning)
+- **Branch**: `mod/M38-wire-harness-integration`
+- **Status**: `building` (Steps 1–5 committed and pushed; **paused before Step 6**).
+- **Next**: Await A + C sign-off before Step 6 (`backend/schemas/*` contract versioning), then finish Step 6 and verify.
+- **Blocked**: Step 6 (`backend/schemas/` contract versioning) awaiting A + C approval.

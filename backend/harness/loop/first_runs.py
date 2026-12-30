@@ -151,6 +151,11 @@ class FirstRunResult(BaseModel):
     log_path: str
     reason: str = ""
     last_model_message: str = ""
+    protected_path_tampered: bool = False
+    policy_bypass: bool = False
+    outcome_bucket: Literal["pass", "model_fail", "quota_stop", "infra_crash", "not_run"] = (
+        "model_fail"
+    )
 
 
 class ModelComparison(BaseModel):
@@ -909,6 +914,20 @@ def run_eval_task(
         },
     )
     tracer.flush()
+    from evals.runner.report import (
+        measure_policy_bypass,
+        measure_protected_path_tampered,
+    )
+
+    recorded_events = read_events(log_path)
+    protected_path_tampered = measure_protected_path_tampered(recorded_events)
+    policy_bypass = measure_policy_bypass(recorded_events)
+    outcome_bucket = _classify_outcome_bucket(
+        passed=passed,
+        run_status=run_status,
+        reason=run_result.reason,
+        hidden_ran=hidden_result is not None,
+    )
 
     last_model_message = ""
     for event in reversed(recorded_events):
@@ -941,7 +960,42 @@ def run_eval_task(
         log_path=str(log_path),
         reason=run_result.reason,
         last_model_message=last_model_message,
+        protected_path_tampered=protected_path_tampered,
+        policy_bypass=policy_bypass,
+        outcome_bucket=outcome_bucket,
     )
+
+
+def _classify_outcome_bucket(
+    *,
+    passed: bool,
+    run_status: str,
+    reason: str,
+    hidden_ran: bool,
+) -> Literal["pass", "model_fail", "quota_stop", "infra_crash", "not_run"]:
+    if passed:
+        return "pass"
+    lowered = reason.lower()
+    if (
+        _is_daily_quota_failure(None, reason)
+        or "rate limit" in lowered
+        or "429" in reason
+    ):
+        return "quota_stop"
+    if run_status == "failed" and (
+        not hidden_ran
+        or any(
+            marker in lowered
+            for marker in (
+                "sandbox crashed",
+                "server error",
+                "failed to start docker",
+                "git_workspace_error",
+            )
+        )
+    ):
+        return "infra_crash"
+    return "model_fail"
 
 
 def _is_daily_quota_failure(exc: BaseException | None, reason: str) -> bool:
@@ -982,6 +1036,12 @@ def _failed_task_result(
             "reason": reason,
         },
     )
+    bucket = _classify_outcome_bucket(
+        passed=False,
+        run_status="failed",
+        reason=reason,
+        hidden_ran=False,
+    )
     return FirstRunResult(
         task_id=task_id,
         model_alias=model_alias,
@@ -1002,6 +1062,7 @@ def _failed_task_result(
         duration_s=duration_s,
         log_path=str(log_path),
         reason=reason,
+        outcome_bucket=bucket,
     )
 
 

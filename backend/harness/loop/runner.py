@@ -506,12 +506,14 @@ def _handle_reply_tools(
             },
         )
         decision = ctx.policy.check(config.name, call)
+        executed = False
         if decision.action == "deny":
             _emit(
                 ctx.events,
                 "permission_decided",
                 {
                     "step": state.steps,
+                    "call_id": call.id,
                     "call": call.name,
                     "decision": "deny",
                     "approved": False,
@@ -525,6 +527,7 @@ def _handle_reply_tools(
                 "permission_asked",
                 {
                     "step": state.steps,
+                    "call_id": call.id,
                     "call": call.name,
                     "reason": decision.reason,
                 },
@@ -546,12 +549,14 @@ def _handle_reply_tools(
                 "permission_decided",
                 {
                     "step": state.steps,
+                    "call_id": call.id,
                     "call": call.name,
                     "decision": "allow" if result.ok else "deny",
                     "approved": result.ok,
                 },
             )
             if result.ok:
+                executed = True
                 try:
                     result = _execute_tool(ctx.tools, call, workspace)
                 except SandboxCrashedError as exc:
@@ -565,6 +570,18 @@ def _handle_reply_tools(
                 except Exception as exc:  # noqa: BLE001 - fatal tool boundary
                     return _failed(state, f"Tool '{call.name}' crashed: {exc}")
         else:
+            _emit(
+                ctx.events,
+                "permission_decided",
+                {
+                    "step": state.steps,
+                    "call_id": call.id,
+                    "call": call.name,
+                    "decision": "allow",
+                    "approved": True,
+                },
+            )
+            executed = True
             try:
                 result = _execute_tool(ctx.tools, call, workspace)
             except SandboxCrashedError as exc:
@@ -615,8 +632,10 @@ def _handle_reply_tools(
                 tail_chars=_MAX_LOGGED_OUTPUT_CHARS // 2,
             )
             tool_event: dict[str, Any] = {
+                "call_id": call.id,
                 "call": call.name,
                 "ok": result.ok,
+                "executed": executed,
                 "args": _sanitize_tool_args(call.args),
                 "output": logged_output,
                 "output_length": tool_output_len,
@@ -624,8 +643,10 @@ def _handle_reply_tools(
             }
         else:
             tool_event = {
+                "call_id": call.id,
                 "call": call.name,
                 "ok": result.ok,
+                "executed": executed,
                 "args": _sanitize_tool_args(call.args),
                 "output": result.output,
             }
@@ -752,6 +773,19 @@ def _try_plain_text_finish(
     decision = ctx.policy.check(config.name, synthetic_call)
     if decision.action == "deny":
         reason = decision.reason or "Denied by policy."
+        _emit(
+            ctx.events,
+            "permission_decided",
+            {
+                "step": state.steps,
+                "call_id": synthetic_call.id,
+                "call": "finish",
+                "decision": "deny",
+                "approved": False,
+                "reason": reason,
+                "text_fallback": True,
+            },
+        )
         state.failed_finishes += 1
         state.record_error(f"finish: {reason}")
         state.messages.append({"role": "assistant", "content": trimmed})
@@ -770,12 +804,37 @@ def _try_plain_text_finish(
             )
         except ApprovalPending as exc:
             return True, _blocked(state, f"waiting_for_approval: {exc.request.request_id}")
+        _emit(
+            ctx.events,
+            "permission_decided",
+            {
+                "step": state.steps,
+                "call_id": synthetic_call.id,
+                "call": "finish",
+                "decision": "allow" if approval.ok else "deny",
+                "approved": approval.ok,
+                "text_fallback": True,
+            },
+        )
         if not approval.ok:
             state.failed_finishes += 1
             state.record_error(f"finish: {approval.output}")
             state.messages.append({"role": "assistant", "content": trimmed})
             state.messages.append({"role": "user", "content": f"finish denied: {approval.output}"})
             return True, None
+    else:
+        _emit(
+            ctx.events,
+            "permission_decided",
+            {
+                "step": state.steps,
+                "call_id": synthetic_call.id,
+                "call": "finish",
+                "decision": "allow",
+                "approved": True,
+                "text_fallback": True,
+            },
+        )
 
     state.messages.append({"role": "assistant", "content": trimmed})
     done = _evaluate_finish(
