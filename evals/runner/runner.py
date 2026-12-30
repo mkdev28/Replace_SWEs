@@ -85,6 +85,65 @@ _FEATURE_FAKE_EDITS: dict[str, tuple[str, str, str]] = {
             "    return apply_tier_discount(unit_price * quantity, tier)"
         ),
     ),
+    "fix-url-join-008": (
+        "src/urlutil.py",
+        (
+            "    # Bug: naive concatenation leaves duplicate or missing slashes\n"
+            "    cleaned = [base] + list(parts)\n"
+            '    return "/".join(cleaned)'
+        ),
+        (
+            '    cleaned = [base.rstrip("/")] + [p.strip("/") for p in parts if p.strip("/")]\n'
+            '    return "/".join(cleaned)'
+        ),
+    ),
+    "feat-csv-escape-009": (
+        "src/csv_fmt.py",
+        '    raise NotImplementedError("Implement format_csv_row")',
+        (
+            "    out: list[str] = []\n"
+            "    for field in fields:\n"
+            "        s = str(field)\n"
+            "        if any(ch in s for ch in (',', '\"', '\\n', '\\r')):\n"
+            "            s = '\"' + s.replace('\"', '\"\"') + '\"'\n"
+            "        out.append(s)\n"
+            "    return ','.join(out)"
+        ),
+    ),
+    "refactor-ini-parser-010": (
+        "src/ini.py",
+        (
+            "    # Broken/messy implementation: fails on '=' in values and comments\n"
+            "    result: dict[str, dict[str, str]] = {}\n"
+            '    section = "DEFAULT"\n'
+            "    for line in text.splitlines():\n"
+            "        line = line.strip()\n"
+            "        if not line:\n"
+            "            continue\n"
+            '        if line.startswith("[") and line.endswith("]"):\n'
+            "            section = line[1:-1]\n"
+            "            result.setdefault(section, {})\n"
+            "            continue\n"
+            '        k, v = line.split("=")\n'
+            "        result.setdefault(section, {})[k] = v\n"
+            "    return result"
+        ),
+        (
+            "    result: dict[str, dict[str, str]] = {}\n"
+            '    section = "DEFAULT"\n'
+            "    for raw in text.splitlines():\n"
+            "        line = raw.strip()\n"
+            '        if not line or line.startswith(("#", ";")):\n'
+            "            continue\n"
+            '        if line.startswith("[") and line.endswith("]"):\n'
+            "            section = line[1:-1].strip()\n"
+            "            result.setdefault(section, {})\n"
+            "            continue\n"
+            '        k, v = line.split("=", 1)\n'
+            "        result.setdefault(section, {})[k.strip()] = v.strip()\n"
+            "    return result"
+        ),
+    ),
 }
 
 
