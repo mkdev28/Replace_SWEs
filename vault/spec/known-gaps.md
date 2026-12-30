@@ -29,3 +29,6 @@ Resolved by `addendum.md`: missing contracts, H14, blocked write/search/finish, 
 
 ## Not covered by M01 to M36
 QA, Reviewer and DevOps agents, the domain pack, the web UI, deploy and change requests (Part 1, section 12). Plan these after the pipeline works.
+
+
+M21 resume (7f0c190): a second resume can bring back discarded history and lose edits; resuming after a partial log line corrupts the log; reopen without base_commit uses the main repo's HEAD; repeated-call counts reset. Fix before anything depends on resume.
