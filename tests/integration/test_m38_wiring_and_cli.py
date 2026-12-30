@@ -695,4 +695,43 @@ def test_cli_replay_on_edit_run_starts_from_base_commit(tmp_path: Path) -> None:
     assert "states_match=True" in replay_out.getvalue()
 
 
+def test_git_workspace_excludes_pytest_and_python_caches(tmp_path: Path) -> None:
+    from backend.harness.sandbox.git_workspace import GitWorkspace
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t.com"], cwd=repo, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=repo, check=True)
+    subprocess.run(["git", "add", "."], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+
+    ws = GitWorkspace.create(repo, "cache_filter_1", worktree_dir=tmp_path / "wt")
+    try:
+        (ws.worktree_path / ".pytest_cache" / "v" / "cache").mkdir(parents=True)
+        (ws.worktree_path / ".pytest_cache" / "v" / "cache" / "lastfailed").write_text(
+            "{}\n", encoding="utf-8"
+        )
+        (ws.worktree_path / "src" / "__pycache__").mkdir(parents=True)
+        (ws.worktree_path / "src" / "__pycache__" / "app.cpython-312.pyc").write_bytes(b"\x00\x01")
+        (ws.worktree_path / "src" / "real.py").write_text("y = 2\n", encoding="utf-8")
+
+        assert ws.diff().changed_files == ["src/real.py"]
+        sha = ws.commit("step 1")
+        committed = subprocess.run(
+            ["git", "show", "--name-only", "--format=", sha],
+            cwd=ws.worktree_path,
+            check=True,
+            capture_output=True,
+            text=True,
+        ).stdout.splitlines()
+        assert committed == ["src/real.py"]
+        assert ws.diff().changed_files == ["src/real.py"]
+    finally:
+        ws.cleanup(force=True)
+
+
+
 

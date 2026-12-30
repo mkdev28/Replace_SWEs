@@ -17,6 +17,15 @@ from pydantic import BaseModel, Field
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF_FORBIDDEN_SUBSTRINGS = ("..", "@{", "//", "\\")
 _REF_FORBIDDEN_CHARS = set("~^:?*[ \t\r\n\x00")
+_CACHE_DIR_NAMES = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"})
+_CACHE_FILE_SUFFIXES = (".pyc", ".pyo")
+
+
+def _is_runtime_cache_path(rel_posix: str) -> bool:
+    parts = [p for p in rel_posix.split("/") if p]
+    if any(part in _CACHE_DIR_NAMES for part in parts):
+        return True
+    return rel_posix.endswith(_CACHE_FILE_SUFFIXES)
 
 
 class GitWorkspaceError(RuntimeError):
@@ -362,9 +371,14 @@ class GitWorkspace:
         )
 
     def _untracked_and_ignored(self) -> list[str]:
-        # Omit --exclude-standard so ignored files are included.
+        # Omit --exclude-standard so ignored files are included,
+        # while still excluding Python/pytest runtime cache artifacts.
         out = self._git_wt(["ls-files", "--others", "-z"]).stdout
-        return [_normalize_rel_posix(p) for p in _parse_nul_paths(out)]
+        return [
+            norm
+            for p in _parse_nul_paths(out)
+            if (norm := _normalize_rel_posix(p)) and not _is_runtime_cache_path(norm)
+        ]
 
     def _changed_vs_ref(self, ref: str) -> list[str]:
         out = self._git_wt(["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-M", "-z", ref, "--"]).stdout
@@ -379,13 +393,13 @@ class GitWorkspace:
     def _all_dirty_since_head(self) -> list[str]:
         paths: set[str] = set()
         for p in self._changed_vs_ref("HEAD"):
-            if p:
+            if p and not _is_runtime_cache_path(p):
                 paths.add(p)
         for p in self._staged_vs_ref("HEAD"):
-            if p:
+            if p and not _is_runtime_cache_path(p):
                 paths.add(p)
         for p in self._untracked_and_ignored():
-            if p:
+            if p and not _is_runtime_cache_path(p):
                 paths.add(p)
         return sorted(paths)
 
@@ -393,14 +407,14 @@ class GitWorkspace:
         """Return changed files and unified patch relative to `base_commit`."""
         changed: set[str] = set()
         for p in self._changed_vs_ref(self.base_commit):
-            if p:
+            if p and not _is_runtime_cache_path(p):
                 changed.add(p)
         for p in self._staged_vs_ref(self.base_commit):
-            if p:
+            if p and not _is_runtime_cache_path(p):
                 changed.add(p)
         if include_untracked:
             for p in self._untracked_and_ignored():
-                if p:
+                if p and not _is_runtime_cache_path(p):
                     changed.add(p)
 
         patch = self._git_wt(
@@ -540,7 +554,10 @@ class GitWorkspace:
             "GIT_COMMITTER_NAME": c_name,
             "GIT_COMMITTER_EMAIL": c_email,
         }
-        self._git_wt(["add", "-A", "--", "."], env=identity_env)
+        self._git_wt(["add", "-u", "--", "."], env=identity_env)
+        untracked = self._untracked_and_ignored()
+        if untracked:
+            self._git_wt(["add", "--", *untracked], env=identity_env)
         self._git_wt(["commit", "--allow-empty", "-m", message.strip()], env=identity_env)
         return self._git_wt(["rev-parse", "HEAD"], env=identity_env).stdout.strip()
 
