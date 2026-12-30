@@ -7,15 +7,25 @@ import re
 import shutil
 import subprocess
 import tempfile
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from pydantic import BaseModel, Field
 
 _RUN_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 _REF_FORBIDDEN_SUBSTRINGS = ("..", "@{", "//", "\\")
 _REF_FORBIDDEN_CHARS = set("~^:?*[ \t\r\n\x00")
+_CACHE_DIR_NAMES = frozenset({"__pycache__", ".pytest_cache", ".ruff_cache", ".mypy_cache"})
+_CACHE_FILE_SUFFIXES = (".pyc", ".pyo")
+
+
+def _is_runtime_cache_path(rel_posix: str) -> bool:
+    parts = [p for p in rel_posix.split("/") if p]
+    if any(part in _CACHE_DIR_NAMES for part in parts):
+        return True
+    return rel_posix.endswith(_CACHE_FILE_SUFFIXES)
 
 
 class GitWorkspaceError(RuntimeError):
@@ -361,9 +371,14 @@ class GitWorkspace:
         )
 
     def _untracked_and_ignored(self) -> list[str]:
-        # Omit --exclude-standard so ignored files are included.
+        # Omit --exclude-standard so ignored files are included,
+        # while still excluding Python/pytest runtime cache artifacts.
         out = self._git_wt(["ls-files", "--others", "-z"]).stdout
-        return [_normalize_rel_posix(p) for p in _parse_nul_paths(out)]
+        return [
+            norm
+            for p in _parse_nul_paths(out)
+            if (norm := _normalize_rel_posix(p)) and not _is_runtime_cache_path(norm)
+        ]
 
     def _changed_vs_ref(self, ref: str) -> list[str]:
         out = self._git_wt(["diff", "--no-ext-diff", "--no-textconv", "--name-status", "-M", "-z", ref, "--"]).stdout
@@ -378,13 +393,13 @@ class GitWorkspace:
     def _all_dirty_since_head(self) -> list[str]:
         paths: set[str] = set()
         for p in self._changed_vs_ref("HEAD"):
-            if p:
+            if p and not _is_runtime_cache_path(p):
                 paths.add(p)
         for p in self._staged_vs_ref("HEAD"):
-            if p:
+            if p and not _is_runtime_cache_path(p):
                 paths.add(p)
         for p in self._untracked_and_ignored():
-            if p:
+            if p and not _is_runtime_cache_path(p):
                 paths.add(p)
         return sorted(paths)
 
@@ -392,14 +407,14 @@ class GitWorkspace:
         """Return changed files and unified patch relative to `base_commit`."""
         changed: set[str] = set()
         for p in self._changed_vs_ref(self.base_commit):
-            if p:
+            if p and not _is_runtime_cache_path(p):
                 changed.add(p)
         for p in self._staged_vs_ref(self.base_commit):
-            if p:
+            if p and not _is_runtime_cache_path(p):
                 changed.add(p)
         if include_untracked:
             for p in self._untracked_and_ignored():
-                if p:
+                if p and not _is_runtime_cache_path(p):
                     changed.add(p)
 
         patch = self._git_wt(
@@ -539,7 +554,10 @@ class GitWorkspace:
             "GIT_COMMITTER_NAME": c_name,
             "GIT_COMMITTER_EMAIL": c_email,
         }
-        self._git_wt(["add", "-A", "--", "."], env=identity_env)
+        self._git_wt(["add", "-u", "--", "."], env=identity_env)
+        untracked = self._untracked_and_ignored()
+        if untracked:
+            self._git_wt(["add", "--", *untracked], env=identity_env)
         self._git_wt(["commit", "--allow-empty", "-m", message.strip()], env=identity_env)
         return self._git_wt(["rev-parse", "HEAD"], env=identity_env).stdout.strip()
 
@@ -577,3 +595,162 @@ class GitWorkspace:
 
         if self._owns_parent_temp_dir is not None and self._owns_parent_temp_dir.exists():
             shutil.rmtree(self._owns_parent_temp_dir, ignore_errors=True)
+
+
+def reopen_workspace_from_events(
+    repo_path: str | Path,
+    run_id: str,
+    events: Sequence[Any],
+    *,
+    worktree_dir: str | Path,
+    prefix: str = "run/",
+) -> GitWorkspace:
+    """Reopen an existing run worktree using `base_commit` recorded in `session_started`."""
+    base_commit: str | None = None
+    for ev in events:
+        kind = getattr(ev, "kind", None)
+        kind_val = kind.value if hasattr(kind, "value") else str(kind)
+        if kind_val == "session_started":
+            data = getattr(ev, "data", None) or {}
+            raw_base = data.get("base_commit")
+            if isinstance(raw_base, str) and raw_base.strip():
+                base_commit = raw_base.strip()
+            break
+    return GitWorkspace.reopen(
+        repo_path,
+        run_id,
+        worktree_dir=worktree_dir,
+        base_commit=base_commit,
+        prefix=prefix,
+    )
+
+
+def is_git_repo(path: str | Path) -> bool:
+    """Return True if `path` is inside a Git working tree."""
+    target = Path(path).resolve()
+    if not target.is_dir():
+        return False
+    proc = _run_git(["rev-parse", "--is-inside-work-tree"], cwd=target, check=False)
+    return proc.returncode == 0 and proc.stdout.strip().lower() == "true"
+
+
+def ensure_clean_git_repo(repo_path: str | Path) -> Path:
+    """Return the resolved git repo root or raise GitWorkspaceError if dirty."""
+    target = Path(repo_path).resolve()
+    root_proc = _run_git(["rev-parse", "--show-toplevel"], cwd=target)
+    repo_root = Path(root_proc.stdout.strip()).resolve()
+    status_proc = _run_git(["status", "--porcelain"], cwd=repo_root)
+    dirty_lines = [ln for ln in status_proc.stdout.splitlines() if ln.strip()]
+    if dirty_lines:
+        preview = "; ".join(dirty_lines[:5])
+        raise GitWorkspaceError(
+            f"Git workspace '{repo_root}' has uncommitted changes ({preview}). "
+            "Commit or stash changes before running so the worktree does not miss them."
+        )
+    return repo_root
+
+
+def copy_non_git_workspace_and_init(
+    src_dir: str | Path,
+    dest_repo: str | Path,
+    *,
+    exclude_dirs: Iterable[Path] = (),
+) -> Path:
+    """Copy a non-git folder into `dest_repo` (skipping secrets/logs/escapes) and git-init it."""
+    from backend.harness.tools.path_guard import (
+        DEFAULT_SECRET_DENY_PATTERNS,
+        _matches_any_pattern,
+    )
+
+    src_root = Path(src_dir).resolve()
+    if not src_root.is_dir():
+        raise GitWorkspaceError(f"Workspace directory does not exist: {src_root}")
+
+    dest_root = Path(dest_repo).resolve()
+    if dest_root.exists():
+        shutil.rmtree(dest_root)
+    dest_root.mkdir(parents=True, exist_ok=True)
+
+    excluded = [dest_root, *(Path(p).resolve() for p in exclude_dirs)]
+    skip_names = {".git", ".venv", "__pycache__", ".pytest_cache", ".ruff_cache", ".harness_logs"}
+
+    for dirpath, dirnames, filenames in os.walk(src_root, followlinks=False):
+        cur = Path(dirpath).resolve()
+        kept_dirs: list[str] = []
+        for d in sorted(dirnames):
+            if d in skip_names:
+                continue
+            cand_dir = (cur / d).resolve()
+            if any(cand_dir == ex or cand_dir.is_relative_to(ex) for ex in excluded):
+                continue
+            kept_dirs.append(d)
+        dirnames[:] = kept_dirs
+
+        rel_dir = cur.relative_to(src_root)
+        target_dir = dest_root / rel_dir
+        target_dir.mkdir(parents=True, exist_ok=True)
+
+        for name in sorted(filenames):
+            src_file = cur / name
+            if src_file.is_symlink():
+                try:
+                    resolved = src_file.resolve(strict=True)
+                except OSError:
+                    continue
+                if not resolved.is_relative_to(src_root) or not resolved.is_file():
+                    continue
+            else:
+                resolved = src_file
+
+            rel_own = (rel_dir / name).as_posix()
+            rel_target = resolved.relative_to(src_root).as_posix()
+            if _matches_any_pattern(rel_own, DEFAULT_SECRET_DENY_PATTERNS):
+                continue
+            if _matches_any_pattern(rel_target, DEFAULT_SECRET_DENY_PATTERNS):
+                continue
+            shutil.copy2(resolved, target_dir / name)
+
+    _run_git(["init"], cwd=dest_root)
+    identity_env = {
+        "GIT_AUTHOR_NAME": "harness",
+        "GIT_AUTHOR_EMAIL": "harness@local",
+        "GIT_COMMITTER_NAME": "harness",
+        "GIT_COMMITTER_EMAIL": "harness@local",
+    }
+    _run_git(["add", "-A", "--", "."], cwd=dest_root, env=identity_env)
+    _run_git(
+        ["commit", "--allow-empty", "-m", "initial workspace"],
+        cwd=dest_root,
+        env=identity_env,
+    )
+    return dest_root
+
+
+def prepare_run_workspace(
+    workspace: str | Path,
+    run_id: str,
+    *,
+    worktrees_root: str | Path,
+    log_dir: str | Path | None = None,
+    always_copy: bool = False,
+) -> tuple[GitWorkspace, Path]:
+    """Create an isolated GitWorkspace worktree for CLI or eval runs."""
+    ws_path = Path(workspace).resolve()
+    wt_root = Path(worktrees_root).resolve()
+    wt_root.mkdir(parents=True, exist_ok=True)
+    wt_dir = wt_root / run_id
+
+    if not always_copy and is_git_repo(ws_path):
+        repo_root = ensure_clean_git_repo(ws_path)
+    else:
+        excludes = [wt_root]
+        if log_dir is not None:
+            excludes.append(Path(log_dir).resolve())
+        repo_root = copy_non_git_workspace_and_init(
+            ws_path,
+            wt_root / f"{run_id}_repo",
+            exclude_dirs=excludes,
+        )
+
+    git_ws = GitWorkspace.create(repo_root, run_id, worktree_dir=wt_dir)
+    return git_ws, repo_root

@@ -194,23 +194,55 @@ def rebuild_loop_state(
         rebuilt.input_tokens + rebuilt.output_tokens,
         int(latest_snap.get("total_tokens", 0) or 0),
     )
+    input_tokens = max(
+        rebuilt.input_tokens,
+        int(latest_snap.get("input_tokens", 0) or 0),
+    )
+    output_tokens = max(
+        rebuilt.output_tokens,
+        int(latest_snap.get("output_tokens", 0) or 0),
+    )
+    raw_counts = latest_snap.get("call_result_counts")
+    call_result_counts = (
+        {str(k): int(v) for k, v in raw_counts.items() if isinstance(k, str)}
+        if isinstance(raw_counts, dict)
+        else {}
+    )
     elapsed_s = float(latest_snap.get("elapsed_s", 0.0) or 0.0)
     paused_seconds = float(latest_snap.get("paused_seconds", 0.0) or 0.0)
     now = clock()
+
+    messages = _rebuild_messages(history_events, config, inputs)
+    latest_progress_file: str | None = None
+    for ev in events:
+        if ev.kind == EventKind.CHECKPOINT and ev.data.get("stage") == "compact":
+            pf = ev.data.get("progress_file")
+            if isinstance(pf, str) and pf.strip():
+                latest_progress_file = pf.strip()
+    if latest_progress_file:
+        pf_path = Path(latest_progress_file)
+        if pf_path.is_file():
+            note_text = pf_path.read_text(encoding="utf-8").strip()
+            if note_text:
+                insert_idx = min(2, len(messages))
+                messages.insert(insert_idx, {"role": "user", "content": note_text})
 
     return LoopState(
         run_id=rebuilt.run_id,
         task_id=str(getattr(inputs, "task_id", "")),
         started_at=now - elapsed_s - paused_seconds,
-        messages=_rebuild_messages(history_events, config, inputs),
+        messages=messages,
         steps=steps,
         total_tokens=total_tokens,
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
         nudges=int(latest_snap.get("nudges", 0) or 0),
         consecutive_nudges=int(latest_snap.get("consecutive_nudges", 0) or 0),
         failed_finishes=int(latest_snap.get("failed_finishes", 0) or 0),
         last_error=latest_snap.get("last_error", rebuilt.last_error),
         consecutive_same_error=int(latest_snap.get("consecutive_same_error", 0) or 0),
         seen_call_ids=seen_call_ids,
+        call_result_counts=call_result_counts,
         changed_files=changed_files,
         paused_seconds=paused_seconds,
         total_cost_usd=max(
@@ -237,6 +269,9 @@ def resume_run(
     no_progress_threshold: int = 2,
     protected_paths: tuple[str, ...] = DEFAULT_PROTECTED_PATHS,
     project_id: str = "",
+    prices: Any = None,
+    compaction: Any = None,
+    emit_terminal: bool = True,
 ) -> RunResult:
     """Rebuild state from `log_path`, restore last checkpoint or base_commit, and continue."""
     events = read_events(log_path)
@@ -277,4 +312,7 @@ def resume_run(
         protected_paths=protected_paths,
         project_id=project_id,
         initial_state=state,
+        prices=prices,
+        compaction=compaction,
+        emit_terminal=emit_terminal,
     )

@@ -110,6 +110,8 @@ def _state_snapshot(state: LoopState, now_s: float) -> dict[str, Any]:
     return {
         "steps": state.steps,
         "total_tokens": state.total_tokens,
+        "input_tokens": state.input_tokens,
+        "output_tokens": state.output_tokens,
         "elapsed_s": max(0.0, now_s - state.started_at - state.paused_seconds),
         "paused_seconds": state.paused_seconds,
         "nudges": state.nudges,
@@ -117,6 +119,7 @@ def _state_snapshot(state: LoopState, now_s: float) -> dict[str, Any]:
         "failed_finishes": state.failed_finishes,
         "consecutive_same_error": state.consecutive_same_error,
         "last_error": state.last_error,
+        "call_result_counts": dict(state.call_result_counts),
         "total_cost_usd": state.total_cost_usd,
         "budget_warned": state.budget_warned,
     }
@@ -211,9 +214,11 @@ def _finalize_result(
     git_workspace: GitWorkspace | None,
     protected_paths: tuple[str, ...],
     project_id: str,
+    *,
+    emit_terminal: bool = True,
 ) -> RunResult:
     if git_workspace is None:
-        if result.status == "done":
+        if result.status == "done" and emit_terminal:
             _emit(
                 ctx.events,
                 "done",
@@ -286,15 +291,16 @@ def _finalize_result(
                 "step": state.steps,
             },
         )
-        _emit(
-            ctx.events,
-            "done",
-            {
-                "step": state.steps,
-                "status": "completed",
-                "completed_by": state.completed_by,
-            },
-        )
+        if emit_terminal:
+            _emit(
+                ctx.events,
+                "done",
+                {
+                    "step": state.steps,
+                    "status": "completed",
+                    "completed_by": state.completed_by,
+                },
+            )
     return updated
 
 
@@ -500,12 +506,14 @@ def _handle_reply_tools(
             },
         )
         decision = ctx.policy.check(config.name, call)
+        executed = False
         if decision.action == "deny":
             _emit(
                 ctx.events,
                 "permission_decided",
                 {
                     "step": state.steps,
+                    "call_id": call.id,
                     "call": call.name,
                     "decision": "deny",
                     "approved": False,
@@ -519,6 +527,7 @@ def _handle_reply_tools(
                 "permission_asked",
                 {
                     "step": state.steps,
+                    "call_id": call.id,
                     "call": call.name,
                     "reason": decision.reason,
                 },
@@ -540,12 +549,14 @@ def _handle_reply_tools(
                 "permission_decided",
                 {
                     "step": state.steps,
+                    "call_id": call.id,
                     "call": call.name,
                     "decision": "allow" if result.ok else "deny",
                     "approved": result.ok,
                 },
             )
             if result.ok:
+                executed = True
                 try:
                     result = _execute_tool(ctx.tools, call, workspace)
                 except SandboxCrashedError as exc:
@@ -559,6 +570,18 @@ def _handle_reply_tools(
                 except Exception as exc:  # noqa: BLE001 - fatal tool boundary
                     return _failed(state, f"Tool '{call.name}' crashed: {exc}")
         else:
+            _emit(
+                ctx.events,
+                "permission_decided",
+                {
+                    "step": state.steps,
+                    "call_id": call.id,
+                    "call": call.name,
+                    "decision": "allow",
+                    "approved": True,
+                },
+            )
+            executed = True
             try:
                 result = _execute_tool(ctx.tools, call, workspace)
             except SandboxCrashedError as exc:
@@ -609,8 +632,10 @@ def _handle_reply_tools(
                 tail_chars=_MAX_LOGGED_OUTPUT_CHARS // 2,
             )
             tool_event: dict[str, Any] = {
+                "call_id": call.id,
                 "call": call.name,
                 "ok": result.ok,
+                "executed": executed,
                 "args": _sanitize_tool_args(call.args),
                 "output": logged_output,
                 "output_length": tool_output_len,
@@ -618,8 +643,10 @@ def _handle_reply_tools(
             }
         else:
             tool_event = {
+                "call_id": call.id,
                 "call": call.name,
                 "ok": result.ok,
+                "executed": executed,
                 "args": _sanitize_tool_args(call.args),
                 "output": result.output,
             }
@@ -703,7 +730,7 @@ def _handle_reply_tools(
                 "commit": commit_sha,
                 "log_position": getattr(ctx.events, "position", None),
                 "changed_files": list(state.changed_files),
-                "loop_state": _state_snapshot(state, time.monotonic()),
+                "loop_state": _state_snapshot(state, clock()),
             },
         )
     return None
@@ -746,6 +773,19 @@ def _try_plain_text_finish(
     decision = ctx.policy.check(config.name, synthetic_call)
     if decision.action == "deny":
         reason = decision.reason or "Denied by policy."
+        _emit(
+            ctx.events,
+            "permission_decided",
+            {
+                "step": state.steps,
+                "call_id": synthetic_call.id,
+                "call": "finish",
+                "decision": "deny",
+                "approved": False,
+                "reason": reason,
+                "text_fallback": True,
+            },
+        )
         state.failed_finishes += 1
         state.record_error(f"finish: {reason}")
         state.messages.append({"role": "assistant", "content": trimmed})
@@ -764,12 +804,37 @@ def _try_plain_text_finish(
             )
         except ApprovalPending as exc:
             return True, _blocked(state, f"waiting_for_approval: {exc.request.request_id}")
+        _emit(
+            ctx.events,
+            "permission_decided",
+            {
+                "step": state.steps,
+                "call_id": synthetic_call.id,
+                "call": "finish",
+                "decision": "allow" if approval.ok else "deny",
+                "approved": approval.ok,
+                "text_fallback": True,
+            },
+        )
         if not approval.ok:
             state.failed_finishes += 1
             state.record_error(f"finish: {approval.output}")
             state.messages.append({"role": "assistant", "content": trimmed})
             state.messages.append({"role": "user", "content": f"finish denied: {approval.output}"})
             return True, None
+    else:
+        _emit(
+            ctx.events,
+            "permission_decided",
+            {
+                "step": state.steps,
+                "call_id": synthetic_call.id,
+                "call": "finish",
+                "decision": "allow",
+                "approved": True,
+                "text_fallback": True,
+            },
+        )
 
     state.messages.append({"role": "assistant", "content": trimmed})
     done = _evaluate_finish(
@@ -794,6 +859,26 @@ def _try_plain_text_finish(
     return True, done
 
 
+def _resolve_price_model_id(
+    model_name: str,
+    prices: PriceTable,
+    models_path: Path = Path("configs/models.yaml"),
+) -> str:
+    if model_name in prices.models:
+        return model_name
+    if models_path.is_file():
+        from backend.harness.config import ConfigError, load_models
+
+        try:
+            models_cfg = load_models(models_path)
+            spec = models_cfg.models.get(model_name)
+            if spec is not None and spec.model_id in prices.models:
+                return spec.model_id
+        except (ConfigError, OSError, ValueError):
+            return model_name
+    return model_name
+
+
 def run_agent(
     config: AgentConfig,
     inputs: BaseModel,
@@ -813,6 +898,10 @@ def run_agent(
     initial_state: LoopState | None = None,
     prices: PriceTable | None = None,
     compaction: CompactionConfig | None = None,
+    emit_terminal: bool = True,
+    use_context_builder: bool = False,
+    repo_map_max_chars: int = 1200,
+    repo_map_max_files: int = 80,
 ) -> RunResult:
     """Execute the bounded H5.1 agent loop against an injected RunContext."""
     if initial_state is None:
@@ -842,25 +931,54 @@ def run_agent(
     else:
         resolved_run_id = run_id or f"run_{uuid.uuid4().hex[:8]}"
         task_id = str(getattr(inputs, "task_id", ""))
+        if use_context_builder:
+            from backend.harness.context.builder import (
+                ContextBudgets,
+                ContextBuilder,
+                ContextSections,
+            )
+            from backend.harness.context.repo_map import build_repo_map
+
+            repo_map_text = build_repo_map(
+                workspace,
+                max_chars=repo_map_max_chars,
+                max_files=repo_map_max_files,
+            )
+            built_ctx = ContextBuilder(
+                ContextBudgets(repo_map_chars=repo_map_max_chars)
+            ).build(
+                ContextSections(
+                    agent_rules=_load_system_prompt(config),
+                    task=_format_task_message(config, inputs),
+                    repo_map=repo_map_text,
+                )
+            )
+            initial_messages = built_ctx.messages
+        else:
+            initial_messages = [
+                {"role": "system", "content": _load_system_prompt(config)},
+                {"role": "user", "content": _format_task_message(config, inputs)},
+            ]
         state = LoopState(
             run_id=resolved_run_id,
             task_id=task_id,
             started_at=clock(),
-            messages=[
-                {"role": "system", "content": _load_system_prompt(config)},
-                {"role": "user", "content": _format_task_message(config, inputs)},
-            ],
+            messages=initial_messages,
         )
 
     meter: CostMeter | None = None
-    if prices is not None and config.model in prices.models:
-        meter = CostMeter(
-            prices,
-            token_cap=config.limits.token_cap,
-            cost_cap_usd=config.limits.cost_cap_usd,
-        )
-        meter.total_input_tokens = state.total_tokens
-        meter.total_cost_usd = state.total_cost_usd
+    price_model_id = config.model
+    if prices is not None:
+        price_model_id = _resolve_price_model_id(config.model, prices)
+        if price_model_id in prices.models:
+            meter = CostMeter(
+                prices,
+                token_cap=config.limits.token_cap,
+                cost_cap_usd=config.limits.cost_cap_usd,
+            )
+            meter.total_input_tokens = state.input_tokens
+            meter.total_output_tokens = state.output_tokens
+            meter.total_cost_usd = state.total_cost_usd
     if git_workspace is not None:
         wt_resolved = git_workspace.worktree_path.resolve()
         ws_resolved = Path(workspace).resolve()
@@ -892,6 +1010,7 @@ def run_agent(
             "agent": config.name,
             "model": config.model,
             "run_id": resolved_run_id,
+            "limits": config.limits.model_dump(),
         }
         if git_workspace is not None:
             session_data["base_commit"] = git_workspace.base_commit
@@ -1083,7 +1202,7 @@ def run_agent(
         state.record_usage(reply.usage)
         call_cost_usd = reply.usage.cost_usd
         if meter is not None:
-            breakdown = meter.record(reply.usage, config.model)
+            breakdown = meter.record(reply.usage, price_model_id)
             if reply.usage.cost_usd == 0.0 and breakdown.cost_usd > 0.0:
                 state.total_cost_usd += breakdown.cost_usd
                 call_cost_usd = breakdown.cost_usd
@@ -1176,6 +1295,7 @@ def run_agent(
                         git_workspace,
                         protected_paths,
                         project_id,
+                        emit_terminal=emit_terminal,
                     )
                 continue
             state.nudges += 1
@@ -1218,4 +1338,5 @@ def run_agent(
                 git_workspace,
                 protected_paths,
                 project_id,
+                emit_terminal=emit_terminal,
             )
