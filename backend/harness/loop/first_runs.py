@@ -477,17 +477,28 @@ def _evaluate_hidden_checks(
     sandbox_factory: Callable[[str], Sandbox] | None = None,
     sandbox_image: str | None = None,
 ) -> bool | None:
-    """Copy final workspace into a fresh Docker sandbox, run hidden tests.
+    """Copy only `src/` + unmodified hidden tests into a fresh Docker sandbox and run them.
 
     Returns:
-      True  - hidden checks executed and all passed.
-      False - hidden checks executed and at least one failed.
+      True  - hidden checks executed, exit_code == 0, and passed == expected_count.
+      False - hidden checks executed and failed (or exited early via os._exit).
       None  - hidden checks could not execute (infrastructure/missing hidden dir).
     """
     import tempfile
 
+    from backend.harness.checks.runner import (
+        build_isolated_hidden_command,
+        copy_src_only_for_hidden,
+        count_hidden_tests,
+        pytest_summary_passed_exact,
+    )
+
     hidden_src = (evals_root / "hidden" / task.id).resolve()
     if not hidden_src.is_dir():
+        return None
+
+    expected_count = count_hidden_tests(hidden_src)
+    if expected_count <= 0:
         return None
 
     image = resolve_sandbox_image(sandbox_image)
@@ -501,22 +512,24 @@ def _evaluate_hidden_checks(
             prefix="harness_hidden_", ignore_cleanup_errors=True
         ) as tmp_dir:
             verify_ws = Path(tmp_dir) / "workspace"
-            shutil.copytree(
-                modified_workspace,
-                verify_ws,
-                ignore=shutil.ignore_patterns(".git", ".venv", "__pycache__", ".pytest_cache"),
-                symlinks=False,
-            )
+            verify_ws.mkdir(parents=True, exist_ok=True)
+            copy_src_only_for_hidden(modified_workspace, verify_ws)
             shutil.copytree(hidden_src, verify_ws / "tests_hidden")
             make_tree_writable_for_container(verify_ws)
             verify_sandbox.start(str(verify_ws), image)
-            hidden_specs = _to_check_specs(task.hidden_checks or ["pytest -q tests_hidden"])
-            results = run_checks(hidden_specs, verify_sandbox)
+            hidden_spec = CheckSpec(
+                name="isolated hidden pytest",
+                cmd=build_isolated_hidden_command(),
+            )
+            results = run_checks([hidden_spec], verify_sandbox)
             if not results:
                 return None
-            return all(r.passed for r in results)
+            res = results[0]
+            return res.passed and pytest_summary_passed_exact(res.output, expected_count)
     except Exception:
-        logger.exception("Hidden check execution failed for task %s", task.id)
+        logging.getLogger(__name__).exception(
+            "Hidden check execution failed for task %s", task.id
+        )
         return None
     finally:
         verify_sandbox.stop()
