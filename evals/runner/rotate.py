@@ -378,8 +378,11 @@ def run_parallel_eval(
     max_reruns: int = 2,
     max_429_retries: int = 3,
     step_delay_s: float = 0.0,
+    retry_backoff_s: float = 20.0,
+    stagger_s: float = 1.0,
     key_slots: Sequence[KeySlot] | None = None,
     runner_fn: SubprocessRunner = _default_subprocess_runner,
+    sleep_fn: Callable[[float], None] = time.sleep,
     stdout: TextIO | None = None,
 ) -> MergedEvalSummary:
     """Execute `(task_id, rep)` eval slots in parallel with per-worker key rotation."""
@@ -427,7 +430,11 @@ def run_parallel_eval(
 
     all_attempts: list[AttemptRecord] = []
 
+    max_workers = max(1, min(workers, len(slots_list), max(1, total_slots)))
+
     def _run_slot(slot_index: int, task_id: str, rep: int) -> list[AttemptRecord]:
+        if stagger_s > 0 and max_workers > 1 and slot_index <= max_workers and slot_index > 1:
+            sleep_fn(stagger_s * (slot_index - 1))
         local_attempts: list[AttemptRecord] = []
         for attempt_num in range(1, max_reruns + 2):
             key = pool.acquire()
@@ -519,14 +526,16 @@ def run_parallel_eval(
                 break
             _log(
                 f"[{_clock_hms()}] RETRY  [{slot_index}/{total_slots}] "
-                f"task={task_id} rep={rep} next_attempt={attempt_num + 1} reason={rec.outcome_bucket}"
+                f"task={task_id} rep={rep} next_attempt={attempt_num + 1} "
+                f"reason={rec.outcome_bucket} backoff={retry_backoff_s:.1f}s"
             )
+            if retry_backoff_s > 0:
+                sleep_fn(retry_backoff_s)
 
         with attempts_lock:
             all_attempts.extend(local_attempts)
         return local_attempts
 
-    max_workers = max(1, min(workers, len(slots_list), max(1, total_slots)))
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = [
             executor.submit(_run_slot, idx, task_id, rep)
@@ -578,6 +587,18 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-reruns", type=int, default=2, help="Max reruns for quota/infra.")
     parser.add_argument("--max-429-retries", type=int, default=3, help="429 retries per task.")
     parser.add_argument("--step-delay-s", type=float, default=0.0, help="Min delay between calls.")
+    parser.add_argument(
+        "--retry-backoff-s",
+        type=float,
+        default=20.0,
+        help="Seconds to sleep before retrying quota_stop/infra_crash (default: 20.0).",
+    )
+    parser.add_argument(
+        "--stagger-s",
+        type=float,
+        default=1.0,
+        help="Initial per-worker stagger in seconds (default: 1.0).",
+    )
     return parser
 
 
@@ -596,6 +617,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_reruns=args.max_reruns,
         max_429_retries=args.max_429_retries,
         step_delay_s=args.step_delay_s,
+        retry_backoff_s=args.retry_backoff_s,
+        stagger_s=args.stagger_s,
     )
     return 0 if summary.completed_slots == summary.total_slots else 1
 

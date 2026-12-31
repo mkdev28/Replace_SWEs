@@ -89,12 +89,14 @@ def test_finish_tool_uses_configured_output_model(tmp_path: Path) -> None:
 class _RecordingSandbox:
     def __init__(self) -> None:
         self.timeouts: list[int] = []
+        self.cmds: list[list[str]] = []
 
     def start(self, workspace: str, image: str) -> None:
         return None
 
     def exec(self, cmd: list[str], timeout_s: int) -> ExecResult:
         self.timeouts.append(timeout_s)
+        self.cmds.append(list(cmd))
         return ExecResult(exit_code=0, stdout="ok", stderr="")
 
     def stop(self) -> None:
@@ -160,3 +162,75 @@ def test_write_returns_error_when_parent_path_is_an_existing_file(tmp_path: Path
     res = WriteTool().run(WriteInput(path="pytest/__init__.py", content=""), str(tmp_path))
     assert res.ok is False
     assert "regular file already exists" in res.output
+
+
+def test_run_tool_normalizes_both_pytest_forms_and_cache_dir(tmp_path: Path) -> None:
+    sandbox = _RecordingSandbox()
+    registry = ToolRegistry()
+    registry.register(RunTool(sandbox))
+    dispatcher = Dispatcher(registry)
+
+    cases = [
+        (["pytest", "-q"], ["python", "-m", "pytest", "-o", "cache_dir=/tmp/.pytest_cache", "-q"]),
+        (
+            ["python", "-m", "pytest", "-q"],
+            ["python", "-m", "pytest", "-o", "cache_dir=/tmp/.pytest_cache", "-q"],
+        ),
+        (
+            ["python3", "-m", "pytest", "-k", "ok"],
+            ["python3", "-m", "pytest", "-o", "cache_dir=/tmp/.pytest_cache", "-k", "ok"],
+        ),
+        (
+            ["pytest", "-o", "cache_dir=/tmp/custom", "-q"],
+            ["python", "-m", "pytest", "-o", "cache_dir=/tmp/custom", "-q"],
+        ),
+        (["git", "status"], ["git", "status"]),
+    ]
+    for idx, (raw_cmd, expected_cmd) in enumerate(cases):
+        res = dispatcher.run(
+            ToolCall(id=f"norm_{idx}", name="run", args={"cmd": raw_cmd}),
+            str(tmp_path),
+        )
+        assert res.ok is True
+        assert sandbox.cmds[-1] == expected_cmd
+
+
+def test_run_tool_pytest_normalization_imports_src_and_preserves_policy(tmp_path: Path) -> None:
+    from backend.harness.policy.engine import PolicyEngine, load_policy
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "pkg.py").write_text("def val() -> int:\n    return 42\n", encoding="utf-8")
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_pkg.py").write_text(
+        "from src.pkg import val\n\n\ndef test_val() -> None:\n    assert val() == 42\n",
+        encoding="utf-8",
+    )
+    cache_dir = tmp_path / "custom_cache"
+
+    policy = PolicyEngine(load_policy(Path("policies/developer.yaml")), workspace=tmp_path)
+    blocked = policy.check(
+        "developer", ToolCall(id="p1", name="run", args={"cmd": ["bash", "-lc", "pytest -q"]})
+    )
+    assert blocked.action == "deny"
+    allowed = policy.check("developer", ToolCall(id="p2", name="run", args={"cmd": ["pytest", "-q"]}))
+    assert allowed.action == "allow"
+
+    sandbox = LocalSandbox()
+    sandbox.start(str(tmp_path), "local")
+    try:
+        registry = ToolRegistry()
+        registry.register(RunTool(sandbox))
+        dispatcher = Dispatcher(registry)
+        res = dispatcher.run(
+            ToolCall(
+                id="real_pytest",
+                name="run",
+                args={"cmd": ["pytest", "-o", f"cache_dir={cache_dir}", "-q"]},
+            ),
+            str(tmp_path),
+        )
+        assert res.ok is True, res.output
+        assert "1 passed" in res.output
+        assert cache_dir.exists()
+    finally:
+        sandbox.stop()

@@ -152,6 +152,8 @@ def test_run_parallel_eval_failover_and_no_secret_leak(tmp_path: Path) -> None:
         prefix="test_batch",
         out_dir=tmp_path / "reports",
         log_dir=tmp_path / "logs",
+        retry_backoff_s=0.0,
+        stagger_s=0.0,
         key_slots=slots,
         runner_fn=fake_runner,
         stdout=buf,
@@ -175,3 +177,67 @@ def test_run_parallel_eval_failover_and_no_secret_leak(tmp_path: Path) -> None:
     assert merged_md.is_file()
     assert secret1 not in merged_json.read_text(encoding="utf-8")
     assert secret2 not in merged_json.read_text(encoding="utf-8")
+
+
+def test_run_parallel_eval_retry_backoff_and_worker_stagger(tmp_path: Path) -> None:
+    import threading
+
+    slots = [
+        KeySlot(label="groq_key_1", env_var="GROQ_API_KEY_1", secret="s1"),
+        KeySlot(label="groq_key_2", env_var="GROQ_API_KEY_2", secret="s2"),
+        KeySlot(label="groq_key_3", env_var="GROQ_API_KEY_3", secret="s3"),
+    ]
+    sleeps: list[float] = []
+    sleep_lock = threading.Lock()
+    attempts_seen: dict[str, int] = {}
+
+    def fake_sleep(seconds: float) -> None:
+        with sleep_lock:
+            sleeps.append(seconds)
+
+    def fake_runner(cmd: list[str], env: dict[str, str]) -> tuple[int, str]:
+        task_id = cmd[cmd.index("--task") + 1]
+        json_out = Path(cmd[cmd.index("--json-out") + 1])
+        with sleep_lock:
+            attempts_seen[task_id] = attempts_seen.get(task_id, 0) + 1
+            count = attempts_seen[task_id]
+        if task_id == "t1" and count == 1:
+            _write_fake_report(
+                json_out,
+                task_id=task_id,
+                bucket="infra_crash",
+                passed=False,
+                visible=False,
+                hidden=False,
+            )
+            return 1, "temporary dns"
+        _write_fake_report(
+            json_out,
+            task_id=task_id,
+            bucket="pass",
+            passed=True,
+            visible=True,
+            hidden=True,
+        )
+        return 0, ""
+
+    summary = run_parallel_eval(
+        model_alias="cheap-coder",
+        task_ids=["t1", "t2", "t3"],
+        reps=1,
+        workers=3,
+        prefix="stagger_batch",
+        out_dir=tmp_path / "reports",
+        log_dir=tmp_path / "logs",
+        key_slots=slots,
+        runner_fn=fake_runner,
+        sleep_fn=fake_sleep,
+        stdout=io.StringIO(),
+    )
+
+    assert summary.completed_slots == 3
+    assert summary.passed_slots == 3
+    assert len(summary.all_attempts) == 4  # t1 (2 attempts) + t2 + t3
+    # Initial stagger for workers 2 and 3 (1.0s, 2.0s) + default 20.0s retry backoff on t1 infra_crash.
+    assert sorted(sleeps) == [1.0, 2.0, 20.0]
+
