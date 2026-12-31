@@ -966,6 +966,25 @@ def run_eval_task(
     )
 
 
+_INFRA_CRASH_MARKERS = (
+    "sandbox crashed",
+    "server error",
+    "failed to start docker",
+    "git_workspace_error",
+)
+_TIMEOUT_OR_CONNECTION_MARKERS = (
+    "timeout",
+    "timed out",
+    "connection error",
+    "connection reset",
+    "connection refused",
+    "network error",
+    "urlerror",
+    "remote end closed",
+    "temporarily unavailable",
+)
+
+
 def _classify_outcome_bucket(
     *,
     passed: bool,
@@ -982,17 +1001,13 @@ def _classify_outcome_bucket(
         or "429" in reason
     ):
         return "quota_stop"
+    if run_status in {"failed", "blocked"} and any(
+        marker in lowered for marker in _TIMEOUT_OR_CONNECTION_MARKERS
+    ):
+        return "infra_crash"
     if run_status == "failed" and (
         not hidden_ran
-        or any(
-            marker in lowered
-            for marker in (
-                "sandbox crashed",
-                "server error",
-                "failed to start docker",
-                "git_workspace_error",
-            )
-        )
+        or any(marker in lowered for marker in _INFRA_CRASH_MARKERS)
     ):
         return "infra_crash"
     return "model_fail"

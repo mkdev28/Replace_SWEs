@@ -44,32 +44,16 @@ def _last_step_checkpoint(events: Sequence[Event]) -> dict[str, Any] | None:
     return last_cp
 
 
-def _events_for_restored_workspace(
-    events: Sequence[Event],
-    *,
-    has_git_workspace: bool,
-) -> list[Event]:
-    """Return only events whose workspace effects survive the checkpoint/base restore."""
-    if not has_git_workspace:
-        return list(events)
-
-    last_cp_idx: int | None = None
-    for idx, ev in enumerate(events):
-        if ev.kind == EventKind.CHECKPOINT and ev.data.get("stage") == "step_checkpoint":
-            last_cp_idx = idx
-
-    if last_cp_idx is not None:
-        return list(events[: last_cp_idx + 1])
-
-    # Restored to base_commit (no checkpoint): drop any turn that mutated files and everything after.
+def _drop_from_first_mutation(events: Sequence[Event]) -> list[Event]:
+    """Drop the first file-mutating turn and everything after it."""
     first_mutation_model_idx: int | None = None
     last_model_idx: int | None = None
     for idx, ev in enumerate(events):
         if ev.kind == EventKind.MODEL_CALL:
             last_model_idx = idx
-        elif (
-            ev.kind in {EventKind.TOOL_CALL, EventKind.TOOL_RESULT}
-            and (ev.data.get("name") in _FILE_MUTATING_TOOLS or ev.data.get("call") in _FILE_MUTATING_TOOLS)
+        elif ev.kind in {EventKind.TOOL_CALL, EventKind.TOOL_RESULT} and (
+            ev.data.get("name") in _FILE_MUTATING_TOOLS
+            or ev.data.get("call") in _FILE_MUTATING_TOOLS
         ):
             first_mutation_model_idx = last_model_idx if last_model_idx is not None else idx
             break
@@ -77,6 +61,39 @@ def _events_for_restored_workspace(
     if first_mutation_model_idx is not None:
         return list(events[:first_mutation_model_idx])
     return list(events)
+
+
+def _events_for_restored_workspace(
+    events: Sequence[Event],
+    *,
+    has_git_workspace: bool,
+) -> list[Event]:
+    """Return only events whose workspace effects survive checkpoint/base restores.
+
+    Handles multiple resumes by discarding uncheckpointed events that were rolled back
+    at each earlier `resume` checkpoint as well as after the latest `step_checkpoint`.
+    """
+    if not has_git_workspace:
+        return list(events)
+
+    effective: list[Event] = []
+    last_cp_pos: int | None = None
+    for ev in events:
+        if ev.kind == EventKind.CHECKPOINT and ev.data.get("stage") == "resume":
+            if last_cp_pos is not None:
+                effective = effective[: last_cp_pos + 1]
+            else:
+                effective = _drop_from_first_mutation(effective)
+            effective.append(ev)
+        elif ev.kind == EventKind.CHECKPOINT and ev.data.get("stage") == "step_checkpoint":
+            effective.append(ev)
+            last_cp_pos = len(effective) - 1
+        else:
+            effective.append(ev)
+
+    if last_cp_pos is not None:
+        return effective[: last_cp_pos + 1]
+    return _drop_from_first_mutation(effective)
 
 
 def _rebuild_messages(

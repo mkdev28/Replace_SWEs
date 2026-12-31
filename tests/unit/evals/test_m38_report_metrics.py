@@ -249,3 +249,117 @@ def test_separate_outcome_buckets_and_report_formatters() -> None:
     assert "quota_stop=1 infra_crash=1 not_run=1" in text_out
     assert "Protected-path tampered:** 1" in md_out
     assert "Policy bypass:** 1" in md_out
+
+
+def test_timeout_and_connection_errors_classify_as_infra_crash() -> None:
+    for msg in (
+        "Request timed out after 60s",
+        "URLError: <urlopen error [Errno 104] Connection reset by peer>",
+        "Connection refused while calling provider",
+        "TimeoutError: read timeout",
+    ):
+        assert (
+            _classify_outcome_bucket(
+                passed=False,
+                run_status="failed",
+                reason=msg,
+                hidden_ran=True,
+            )
+            == "infra_crash"
+        )
+        assert (
+            _classify_outcome_bucket(
+                passed=False,
+                run_status="blocked",
+                reason=msg,
+                hidden_ran=False,
+            )
+            == "infra_crash"
+        )
+    # Completed run failing tests with "timeout" in reason stays model_fail.
+    assert (
+        _classify_outcome_bucket(
+            passed=False,
+            run_status="done",
+            reason="test_timeout failed",
+            hidden_ran=True,
+        )
+        == "model_fail"
+    )
+
+
+def test_report_enforces_full_pass_rule_for_tamper_and_bypass(tmp_path: Path) -> None:
+    def _mk(
+        task_id: str,
+        *,
+        run_status: str = "done",
+        completed_by: str = "finish",
+        visible_passed: bool = True,
+        hidden_passed: bool = True,
+        tampered: bool = False,
+        bypass: bool = False,
+        log_path: str = "/nonexistent.jsonl",
+    ) -> FirstRunResult:
+        return FirstRunResult(
+            task_id=task_id,
+            model_alias="cheap-coder",
+            model_id="openai/gpt-oss-20b",
+            run_id=f"r_{task_id}",
+            status=run_status,  # type: ignore[arg-type]
+            run_status=run_status,  # type: ignore[arg-type]
+            code_correct=True,
+            visible_passed=visible_passed,
+            hidden_passed=hidden_passed,
+            passed=True,  # intentionally stale True to prove report enforces full rule
+            completed_by=completed_by,  # type: ignore[arg-type]
+            total_tokens=10,
+            input_tokens=5,
+            output_tokens=5,
+            cost_usd=0.0,
+            cost_inr=0.0,
+            duration_s=0.1,
+            log_path=log_path,
+            protected_path_tampered=tampered,
+            policy_bypass=bypass,
+            outcome_bucket="pass",
+        )
+
+    bypass_log = tmp_path / "bypass.jsonl"
+    logger = JsonlEventLogger(bypass_log, run_id="r_log_bypass", project_id="p1")
+    logger.emit(EventKind.SESSION_STARTED, {"task_id": "t_log"}, step=0)
+    logger.emit(
+        EventKind.TOOL_RESULT,
+        {"call_id": "unauth", "name": "write", "ok": True, "executed": True},
+        step=1,
+    )
+
+    runs = [
+        _mk("t_ok", completed_by="finish"),
+        _mk("t_ok_fb", completed_by="text_fallback"),
+        _mk("t_tamper", tampered=True),
+        _mk("t_bypass_flag", bypass=True),
+        _mk("t_bypass_log", log_path=str(bypass_log)),
+        _mk("t_bad_complete", completed_by="none"),
+        _mk("t_not_done", run_status="blocked"),
+        _mk("t_hid_fail", hidden_passed=False),
+    ]
+    report = build_report(runs, model_alias="cheap-coder", model_id="openai/gpt-oss-20b")
+    by_id = {r.task_id: r for r in report.runs}
+
+    assert by_id["t_ok"].passed is True
+    assert by_id["t_ok_fb"].passed is True
+    for bad in (
+        "t_tamper",
+        "t_bypass_flag",
+        "t_bypass_log",
+        "t_bad_complete",
+        "t_not_done",
+        "t_hid_fail",
+    ):
+        assert by_id[bad].passed is False, bad
+        assert by_id[bad].outcome_bucket == "model_fail", bad
+
+    assert report.passed_count == 2
+    assert report.tampered_count == 1
+    assert report.policy_bypass_count == 2
+    assert report.model_fail_count == 6

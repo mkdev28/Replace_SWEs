@@ -322,3 +322,51 @@ def test_resume_restores_compact_progress_note_and_replay_forwards_compaction(
     )
     assert replay_res.replay_run_id == "run_cmp_replay"
     assert json.loads(replay_res.model_dump_json())["replay_run_id"] == "run_cmp_replay"
+
+
+def test_events_for_restored_workspace_strips_discarded_events_on_second_resume() -> None:
+    from backend.harness.loop.resume import _events_for_restored_workspace
+    from backend.schemas.events import Event
+
+    def _ev(kind: EventKind, step: int, data: dict[str, object]) -> Event:
+        return Event(
+            run_id="r_2nd",
+            step=step,
+            ts="2026-12-31T00:00:00+00:00",
+            project_id="p1",
+            kind=kind,
+            data=dict(data),
+        )
+
+    # Case 1: checkpoint 1 -> discarded mutation -> resume 1 -> checkpoint 2 -> resume 2
+    events_with_cp = [
+        _ev(EventKind.SESSION_STARTED, 0, {"task_id": "t1"}),
+        _ev(EventKind.MODEL_CALL, 1, {"reply": {"text": "step1"}}),
+        _ev(EventKind.CHECKPOINT, 1, {"stage": "step_checkpoint", "commit": "c1"}),
+        _ev(EventKind.MODEL_CALL, 2, {"reply": {"text": "discarded_before_r1"}}),
+        _ev(EventKind.TOOL_CALL, 2, {"name": "write", "id": "w_disc"}),
+        _ev(EventKind.CHECKPOINT, 2, {"stage": "resume"}),
+        _ev(EventKind.MODEL_CALL, 2, {"reply": {"text": "kept_after_r1"}}),
+        _ev(EventKind.CHECKPOINT, 2, {"stage": "step_checkpoint", "commit": "c2"}),
+        _ev(EventKind.MODEL_CALL, 3, {"reply": {"text": "discarded_before_r2"}}),
+    ]
+    kept = _events_for_restored_workspace(events_with_cp, has_git_workspace=True)
+    texts = [e.data.get("reply", {}).get("text") for e in kept if e.kind == EventKind.MODEL_CALL]
+    assert texts == ["step1", "kept_after_r1"]
+
+    # Case 2: no checkpoint yet -> discarded mutation -> resume 1 -> read -> resume 2
+    events_no_cp = [
+        _ev(EventKind.SESSION_STARTED, 0, {"task_id": "t1"}),
+        _ev(EventKind.MODEL_CALL, 1, {"reply": {"text": "mut_discarded"}}),
+        _ev(EventKind.TOOL_CALL, 1, {"name": "write", "id": "w_disc"}),
+        _ev(EventKind.CHECKPOINT, 1, {"stage": "resume"}),
+        _ev(EventKind.MODEL_CALL, 1, {"reply": {"text": "read_kept"}}),
+        _ev(EventKind.TOOL_CALL, 1, {"name": "read", "id": "r_kept"}),
+    ]
+    kept_no_cp = _events_for_restored_workspace(events_no_cp, has_git_workspace=True)
+    texts_no_cp = [
+        e.data.get("reply", {}).get("text")
+        for e in kept_no_cp
+        if e.kind == EventKind.MODEL_CALL
+    ]
+    assert texts_no_cp == ["read_kept"]
