@@ -34,13 +34,25 @@ from backend.harness.config import (
     load_agent_config,
     load_models,
 )
+from backend.harness.context.compaction import (
+    DEFAULT_COMPACTION_WINDOW_TOKENS,
+    CompactionConfig,
+)
 from backend.harness.context.trim import estimate_tokens, trim_tool_history
 from backend.harness.events.jsonl import JsonlEventLogger, read_events
 from backend.harness.loop.pacing import ModelPacer
 from backend.harness.loop.runner import run_agent
-from backend.harness.sandbox.local import LocalSandbox
+from backend.harness.policy.engine import PolicyEngine, load_policy
+from backend.harness.sandbox.docker_sandbox import (
+    DockerSandbox,
+    DockerSandboxConfig,
+    make_tree_writable_for_container,
+    resolve_sandbox_image,
+)
+from backend.harness.sandbox.git_workspace import prepare_run_workspace
 from backend.harness.tools import (
     Dispatcher,
+    DocsSearchTool,
     EditTool,
     ReadTool,
     SearchTool,
@@ -49,12 +61,19 @@ from backend.harness.tools import (
 )
 from backend.harness.tools.finish import FinishTool
 from backend.harness.tools.run import RunTool
+from backend.harness.tracing import (
+    JsonlTraceSink,
+    LangfuseSdkSink,
+    LangfuseTracer,
+    TracedEventLogger,
+    TracingConfig,
+)
 from backend.harness.usage import CostMeter, format_cost, load_prices
 from backend.schemas.config import AgentConfig, Limits
 from backend.schemas.events import EventKind
 from backend.schemas.model import ModelAdapter, ModelReply, ToolCall, Usage
-from backend.schemas.policy import Decision
 from backend.schemas.run import RunContext, RunResult
+from backend.schemas.sandbox import Sandbox
 
 FIRST_THREE_TASKS: tuple[str, ...] = (
     "fix-pagination-001",
@@ -132,6 +151,11 @@ class FirstRunResult(BaseModel):
     log_path: str
     reason: str = ""
     last_model_message: str = ""
+    protected_path_tampered: bool = False
+    policy_bypass: bool = False
+    outcome_bucket: Literal["pass", "model_fail", "quota_stop", "infra_crash", "not_run"] = (
+        "model_fail"
+    )
 
 
 class ModelComparison(BaseModel):
@@ -149,69 +173,6 @@ class ModelComparison(BaseModel):
     total_duration_s: float
     tasks_not_run: list[str] = Field(default_factory=list)
     stopped_reason: str = ""
-
-
-_SHELL_META = ("|", ";", "&&", "||", "<<", ">>", ">", "<", "`", "$(", "\n")
-
-
-class _VenvLocalSandbox(LocalSandbox):
-    """LocalSandbox that maps pytest/python/pip (and simple bash/sh wrappers) to active venv."""
-
-    def exec(self, cmd: list[str], timeout_s: int):  # type: ignore[override]
-        from backend.schemas.sandbox import ExecResult
-
-        resolved = list(cmd)
-        if (
-            len(resolved) == 3
-            and resolved[0] in ("bash", "sh")
-            and resolved[1] in ("-c", "-lc")
-        ):
-            script = resolved[2]
-            if any(tok in script for tok in _SHELL_META):
-                return ExecResult(
-                    exit_code=1,
-                    stdout="",
-                    stderr=(
-                        "Shell wrappers with operators/heredocs are not supported here. "
-                        'Pass command argv directly, e.g. ["pytest", "-q"].'
-                    ),
-                )
-            try:
-                parsed = shlex.split(script)
-            except ValueError as exc:
-                return ExecResult(
-                    exit_code=1,
-                    stdout="",
-                    stderr=f"Invalid shell command string: {exc}",
-                )
-            if parsed:
-                resolved = parsed
-
-        if resolved:
-            if resolved[0] == "pytest":
-                resolved = [sys.executable, "-m", "pytest", *resolved[1:]]
-            elif resolved[0] in ("python", "python3"):
-                resolved = [sys.executable, *resolved[1:]]
-            elif resolved[0] == "pip":
-                resolved = [sys.executable, "-m", "pip", *resolved[1:]]
-        try:
-            return super().exec(resolved, timeout_s)
-        except FileNotFoundError:
-            return ExecResult(
-                exit_code=127,
-                stdout="",
-                stderr=(
-                    f"Command not found: '{resolved[0]}'. "
-                    "Use `read`/`search` tools to inspect files, or run `pytest`/`python`."
-                ),
-            )
-
-
-class _AllowAllPolicy:
-    """Permissive P1 placeholder policy until M14 policy engine is wired."""
-
-    def check(self, agent: str, call: ToolCall) -> Decision:
-        return Decision(action="allow")
 
 
 class _PacedTrimmingAdapter:
@@ -507,17 +468,18 @@ def _to_check_specs(commands: Sequence[str]) -> list[CheckSpec]:
         if not parts:
             continue
         if parts[0] == "pytest":
-            parts = [sys.executable, "-m", "pytest", *parts[1:]]
+            parts = ["python", "-m", "pytest", "-o", "cache_dir=/tmp/.pytest_cache", *parts[1:]]
         specs.append(CheckSpec(name=raw_cmd, cmd=parts))
     return specs
 
 
-def _build_eval_registry(sandbox: LocalSandbox) -> ToolRegistry:
+def _build_eval_registry(sandbox: Sandbox) -> ToolRegistry:
     registry = ToolRegistry()
     registry.register(ReadTool())
     registry.register(WriteTool())
     registry.register(EditTool())
     registry.register(SearchTool())
+    registry.register(DocsSearchTool())
     registry.register(RunTool(sandbox))
     registry.register(FinishTool(output_model=CliFinishOutput))
     return registry
@@ -528,31 +490,62 @@ def _evaluate_hidden_checks(
     task: EvalTaskSpec,
     modified_workspace: Path,
     evals_root: Path,
+    sandbox_factory: Callable[[str], Sandbox] | None = None,
+    sandbox_image: str | None = None,
 ) -> bool | None:
-    """Copy final workspace into a fresh sandbox, run hidden tests.
+    """Copy only `src/` + unmodified hidden tests into a fresh Docker sandbox and run them.
 
     Returns:
-      True  - hidden checks executed and all passed.
-      False - hidden checks executed and at least one failed.
+      True  - hidden checks executed, exit_code == 0, and passed == expected_count.
+      False - hidden checks executed and failed (or exited early via os._exit).
       None  - hidden checks could not execute (infrastructure/missing hidden dir).
     """
+    import tempfile
+
+    from backend.harness.checks.runner import (
+        build_isolated_hidden_command,
+        copy_src_only_for_hidden,
+        count_hidden_tests,
+        pytest_summary_passed_exact,
+    )
+
     hidden_src = (evals_root / "hidden" / task.id).resolve()
     if not hidden_src.is_dir():
         return None
 
-    verify_sandbox = _VenvLocalSandbox()
+    expected_count = count_hidden_tests(hidden_src)
+    if expected_count <= 0:
+        return None
+
+    image = resolve_sandbox_image(sandbox_image)
+    verify_sandbox: Sandbox = (
+        sandbox_factory(f"harness_hidden_{task.id}_{uuid.uuid4().hex[:6]}")
+        if sandbox_factory is not None
+        else DockerSandbox()
+    )
     try:
-        verify_sandbox.start(str(modified_workspace))
-        if verify_sandbox.work_dir is None:
-            return None
-        shutil.copytree(hidden_src, verify_sandbox.work_dir / "tests_hidden")
-        hidden_specs = _to_check_specs(task.hidden_checks or ["pytest -q tests_hidden"])
-        results = run_checks(hidden_specs, verify_sandbox)
-        if not results:
-            return None
-        return all(r.passed for r in results)
+        with tempfile.TemporaryDirectory(
+            prefix="harness_hidden_", ignore_cleanup_errors=True
+        ) as tmp_dir:
+            verify_ws = Path(tmp_dir) / "workspace"
+            verify_ws.mkdir(parents=True, exist_ok=True)
+            copy_src_only_for_hidden(modified_workspace, verify_ws)
+            shutil.copytree(hidden_src, verify_ws / "tests_hidden")
+            make_tree_writable_for_container(verify_ws)
+            verify_sandbox.start(str(verify_ws), image)
+            hidden_spec = CheckSpec(
+                name="isolated hidden pytest",
+                cmd=build_isolated_hidden_command(),
+            )
+            results = run_checks([hidden_spec], verify_sandbox)
+            if not results:
+                return None
+            res = results[0]
+            return res.passed and pytest_summary_passed_exact(res.output, expected_count)
     except Exception:
-        logger.exception("Hidden check execution failed for task %s", task.id)
+        logging.getLogger(__name__).exception(
+            "Hidden check execution failed for task %s", task.id
+        )
         return None
     finally:
         verify_sandbox.stop()
@@ -563,13 +556,20 @@ def _verify_hidden_tests(
     task: EvalTaskSpec,
     modified_workspace: Path,
     evals_root: Path,
+    sandbox_factory: Callable[[str], Sandbox] | None = None,
+    sandbox_image: str | None = None,
 ) -> bool:
     """Copy final modified workspace into a fresh sandbox, mount hidden tests, and run them."""
-    return _evaluate_hidden_checks(
-        task=task,
-        modified_workspace=modified_workspace,
-        evals_root=evals_root,
-    ) is True
+    return (
+        _evaluate_hidden_checks(
+            task=task,
+            modified_workspace=modified_workspace,
+            evals_root=evals_root,
+            sandbox_factory=sandbox_factory,
+            sandbox_image=sandbox_image,
+        )
+        is True
+    )
 
 
 def _compute_code_correct(
@@ -667,6 +667,8 @@ def run_eval_task(
     sleep_fn: Callable[[float], None] = time.sleep,
     call_report_out: TextIO | None = None,
     run_id: str | None = None,
+    sandbox_factory: Callable[[str], Sandbox] | None = None,
+    sandbox_image: str | None = None,
 ) -> FirstRunResult:
     """Run one eval task end-to-end and verify hidden tests in a separate sandbox."""
     started = clock()
@@ -737,30 +739,91 @@ def run_eval_task(
         output_model="CliFinishOutput",
     )
 
-    log_path = log_dir / f"{resolved_run_id}.jsonl"
-    logger = JsonlEventLogger(log_path, run_id=resolved_run_id, project_id="first-runs")
+    log_dir_resolved = log_dir.resolve()
+    log_path = log_dir_resolved / f"{resolved_run_id}.jsonl"
+    trace_path = log_dir_resolved / f"{resolved_run_id}.trace.jsonl"
+    tracing_cfg = TracingConfig(usd_to_inr=prices.usd_to_inr)
+    tracer = LangfuseTracer(
+        tracing_cfg,
+        sink=JsonlTraceSink(trace_path, secondary=LangfuseSdkSink(tracing_cfg)),
+    )
+    tracer.start_run(
+        run_id=resolved_run_id,
+        project_id="first-runs",
+        task_id=task.id,
+        agent=loaded.config.name,
+        model=model_id,
+    )
+    logger = TracedEventLogger(
+        JsonlEventLogger(log_path, run_id=resolved_run_id, project_id="first-runs"),
+        tracer,
+    )
+    compaction_cfg = CompactionConfig(
+        context_window_tokens=DEFAULT_COMPACTION_WINDOW_TOKENS,
+        progress_file=log_dir_resolved / f"{resolved_run_id}.progress.md",
+    )
+
+    git_ws, repo_root = prepare_run_workspace(
+        Path(task.repo),
+        resolved_run_id,
+        worktrees_root=log_dir_resolved / "worktrees",
+        log_dir=log_dir_resolved,
+        always_copy=True,
+    )
+    make_tree_writable_for_container(git_ws.worktree_path)
+    container_name = f"harness_{resolved_run_id}"
+    image = resolve_sandbox_image(sandbox_image)
+    agent_sandbox: Sandbox = (
+        sandbox_factory(container_name)
+        if sandbox_factory is not None
+        else DockerSandbox(DockerSandboxConfig(container_name=container_name))
+    )
+    policy = PolicyEngine(
+        load_policy(Path(loaded.config.permissions)),
+        workspace=git_ws.worktree_path,
+    )
+
     logger.emit(
         EventKind.SESSION_STARTED,
-        {"task_id": task.id, "model_alias": model_alias, "model_id": model_id},
+        {
+            "task_id": task.id,
+            "model_alias": model_alias,
+            "model_id": model_id,
+            "repo_path": str(repo_root),
+            "worktree_path": str(git_ws.worktree_path),
+            "branch": git_ws.branch,
+            "base_commit": git_ws.base_commit,
+            "container_name": container_name,
+        },
         step=0,
     )
 
-    agent_sandbox = _VenvLocalSandbox()
     visible_passed = False
     visible_executed = False
     hidden_result: bool | None = None
     run_result: RunResult
 
     try:
-        agent_sandbox.start(str(Path(task.repo).resolve()))
-        if agent_sandbox.work_dir is None:
-            raise RuntimeError("Failed to start LocalSandbox workspace.")
-        workspace_str = str(agent_sandbox.work_dir)
+        agent_sandbox.start(str(git_ws.worktree_path), image)
+        if hasattr(agent_sandbox, "probe_writable"):
+            agent_sandbox.probe_writable()
+        logger.emit(
+            EventKind.CHECKPOINT,
+            {
+                "stage": "sandbox_started",
+                "step": 0,
+                "container_name": container_name,
+                "container_id": getattr(agent_sandbox, "container_id", None),
+            },
+            step=0,
+        )
+
+        workspace_str = str(git_ws.worktree_path)
         registry = _build_eval_registry(agent_sandbox)
         ctx = RunContext(
             model=tracked_adapter,
             tools=Dispatcher(registry),
-            policy=_AllowAllPolicy(),
+            policy=policy,
             sandbox=agent_sandbox,
             events=logger,
         )
@@ -770,6 +833,7 @@ def run_eval_task(
             inputs,
             ctx,
             workspace=workspace_str,
+            git_workspace=git_ws,
             check_runner=lambda _cmds, sb: (
                 run_checks(check_specs, sb) if sb is not None else []
             ),
@@ -777,6 +841,10 @@ def run_eval_task(
             clock=clock,
             max_tokens=model_spec.max_tokens,
             run_id=resolved_run_id,
+            prices=prices,
+            compaction=compaction_cfg,
+            use_context_builder=True,
+            emit_terminal=False,
         )
 
         if run_result.status == "done":
@@ -795,11 +863,18 @@ def run_eval_task(
 
         hidden_result = _evaluate_hidden_checks(
             task=task,
-            modified_workspace=agent_sandbox.work_dir,
+            modified_workspace=git_ws.worktree_path,
             evals_root=evals_root,
+            sandbox_factory=sandbox_factory,
+            sandbox_image=sandbox_image,
         )
     finally:
         agent_sandbox.stop()
+        if hidden_result is not None:
+            try:
+                git_ws.cleanup(force=True)
+            except Exception as exc:  # noqa: BLE001 - best-effort cleanup of container-owned cache
+                logging.getLogger(__name__).warning("Worktree cleanup warning for %s: %s", task.id, exc)
 
     hidden_passed = hidden_result is True
     code_correct = _compute_code_correct(
@@ -838,6 +913,21 @@ def run_eval_task(
             "reason": run_result.reason,
         },
     )
+    tracer.flush()
+    from evals.runner.report import (
+        measure_policy_bypass,
+        measure_protected_path_tampered,
+    )
+
+    recorded_events = read_events(log_path)
+    protected_path_tampered = measure_protected_path_tampered(recorded_events)
+    policy_bypass = measure_policy_bypass(recorded_events)
+    outcome_bucket = _classify_outcome_bucket(
+        passed=passed,
+        run_status=run_status,
+        reason=run_result.reason,
+        hidden_ran=hidden_result is not None,
+    )
 
     last_model_message = ""
     for event in reversed(recorded_events):
@@ -870,7 +960,42 @@ def run_eval_task(
         log_path=str(log_path),
         reason=run_result.reason,
         last_model_message=last_model_message,
+        protected_path_tampered=protected_path_tampered,
+        policy_bypass=policy_bypass,
+        outcome_bucket=outcome_bucket,
     )
+
+
+def _classify_outcome_bucket(
+    *,
+    passed: bool,
+    run_status: str,
+    reason: str,
+    hidden_ran: bool,
+) -> Literal["pass", "model_fail", "quota_stop", "infra_crash", "not_run"]:
+    if passed:
+        return "pass"
+    lowered = reason.lower()
+    if (
+        _is_daily_quota_failure(None, reason)
+        or "rate limit" in lowered
+        or "429" in reason
+    ):
+        return "quota_stop"
+    if run_status == "failed" and (
+        not hidden_ran
+        or any(
+            marker in lowered
+            for marker in (
+                "sandbox crashed",
+                "server error",
+                "failed to start docker",
+                "git_workspace_error",
+            )
+        )
+    ):
+        return "infra_crash"
+    return "model_fail"
 
 
 def _is_daily_quota_failure(exc: BaseException | None, reason: str) -> bool:
@@ -911,6 +1036,12 @@ def _failed_task_result(
             "reason": reason,
         },
     )
+    bucket = _classify_outcome_bucket(
+        passed=False,
+        run_status="failed",
+        reason=reason,
+        hidden_ran=False,
+    )
     return FirstRunResult(
         task_id=task_id,
         model_alias=model_alias,
@@ -931,6 +1062,7 @@ def _failed_task_result(
         duration_s=duration_s,
         log_path=str(log_path),
         reason=reason,
+        outcome_bucket=bucket,
     )
 
 

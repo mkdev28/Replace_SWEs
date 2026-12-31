@@ -8,10 +8,13 @@ from backend.harness.adapters.recorded import (
     RecordedModelAdapter,
     extract_replies_from_events,
 )
+from backend.harness.context.compaction import CompactionConfig
 from backend.harness.events.jsonl import JsonlEventLogger, read_events
 from backend.harness.loop.runner import CheckRunner, run_agent
 from backend.harness.state import RebuiltRunState, rebuild_run_state
+from backend.harness.usage import PriceTable
 from backend.schemas.config import AgentConfig
+from backend.schemas.events import EventKind
 from backend.schemas.memory import MemoryStore
 from backend.schemas.policy import Policy
 from backend.schemas.run import RunContext, RunResult
@@ -59,6 +62,8 @@ def _run_replay_with_log(
     max_tokens: int,
     min_call_tokens: int,
     no_progress_threshold: int,
+    compaction: CompactionConfig | None = None,
+    prices: PriceTable | None = None,
 ) -> tuple[RunResult, RebuiltRunState]:
     logger = JsonlEventLogger(
         target_log,
@@ -86,9 +91,37 @@ def _run_replay_with_log(
         no_progress_threshold=no_progress_threshold,
         run_id=replay_run_id,
         project_id=project_id,
+        prices=prices,
+        compaction=compaction,
     )
     replay_events = read_events(target_log)
     return run_result, rebuild_run_state(replay_events)
+
+
+def _effective_events_for_replay(events: list[Any]) -> list[Any]:
+    """Drop uncheckpointed events rolled back by a subsequent resume checkpoint."""
+    from backend.schemas.events import EventKind
+
+    effective: list[Any] = []
+    last_cp_pos: int | None = None
+    for ev in events:
+        if ev.kind == EventKind.CHECKPOINT and ev.data.get("stage") == "resume":
+            if last_cp_pos is not None:
+                effective = effective[: last_cp_pos + 1]
+            else:
+                # No step_checkpoint before resume: keep only up to the initial session_started.
+                kept: list[Any] = []
+                for prev in effective:
+                    kept.append(prev)
+                    if prev.kind == EventKind.SESSION_STARTED:
+                        break
+                effective = kept
+            effective.append(ev)
+            continue
+        effective.append(ev)
+        if ev.kind == EventKind.CHECKPOINT and ev.data.get("stage") == "step_checkpoint":
+            last_cp_pos = len(effective) - 1
+    return effective
 
 
 def replay_run(
@@ -110,14 +143,26 @@ def replay_run(
     max_tokens: int = 4096,
     min_call_tokens: int = 16,
     no_progress_threshold: int = 2,
+    compaction: CompactionConfig | None = None,
+    prices: PriceTable | None = None,
 ) -> ReplayResult:
     """Replay a logged run via `RecordedModelAdapter` and compare final states."""
     source_path = Path(log_path)
     if not source_path.exists():
         raise FileNotFoundError(f"Event log not found: {source_path}")
 
-    original_events = read_events(source_path)
+    raw_events = read_events(source_path)
+    has_resume = any(
+        ev.kind == EventKind.CHECKPOINT and ev.data.get("stage") == "resume"
+        for ev in raw_events
+    )
+    original_events = _effective_events_for_replay(raw_events)
     original_state = rebuild_run_state(original_events)
+    if has_resume:
+        effective_steps = sum(
+            1 for ev in original_events if ev.kind == EventKind.MODEL_CALL
+        )
+        original_state = original_state.model_copy(update={"step": effective_steps})
     replies = extract_replies_from_events(original_events)
     recorded_adapter = RecordedModelAdapter(replies)
 
@@ -145,6 +190,8 @@ def replay_run(
             max_tokens=max_tokens,
             min_call_tokens=min_call_tokens,
             no_progress_threshold=no_progress_threshold,
+            compaction=compaction,
+            prices=prices,
         )
     else:
         with tempfile.TemporaryDirectory(prefix="harness_replay_") as tmp_dir:
@@ -166,6 +213,8 @@ def replay_run(
                 max_tokens=max_tokens,
                 min_call_tokens=min_call_tokens,
                 no_progress_threshold=no_progress_threshold,
+                compaction=compaction,
+                prices=prices,
             )
 
     return ReplayResult(

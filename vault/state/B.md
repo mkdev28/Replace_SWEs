@@ -1,7 +1,7 @@
 # State: B
 
-- **Current module**: `M28` (Repo map and docs search)
-- **Branch**: `mod/M28-repo-map-and-docs-search`
-- **Status**: `review` (`vault.py verify M28` passed: `ruff` clean, `384 passed, 3 skipped`).
-- **Next**: Human PR review + `python scripts/vault.py accept M28`, then `M29` (Harness stage gate).
+- **Current module**: `M38` (Wire harness security, CLI, context, tracing, resume/replay & contract versioning)
+- **Branch**: `mod/M38-wire-harness-integration`
+- **Status**: `review` (`vault.py verify M38` passed: `ruff` clean, `428 passed, 1 skipped`, `0` failed; PR #53 open).
+- **Next**: Human PR review + merge PR #53 + `python scripts/vault.py accept M38`, then `M29` (Harness stage gate).
 - **Blocked**: None.

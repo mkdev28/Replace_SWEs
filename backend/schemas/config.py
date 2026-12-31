@@ -1,5 +1,7 @@
 from pydantic import BaseModel, Field
 
+from backend.schemas import CONTRACT_VERSION
+
 
 class Limits(BaseModel):
     """Execution and budget limits for an agent run (H5.1, H5.11, addendum)."""
@@ -14,6 +16,7 @@ class Limits(BaseModel):
 class AgentConfig(BaseModel):
     """Per-agent configuration contract matching addendum §1 and ADR-B002."""
 
+    schema_version: str = CONTRACT_VERSION
     name: str = Field(min_length=1)
     model: str = Field(min_length=1)
     escalate_to: str | None = None

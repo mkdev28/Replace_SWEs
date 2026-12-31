@@ -1,9 +1,11 @@
 from backend.harness.tracing.langfuse_tracer import (
     InMemoryTraceSink,
+    JsonlTraceSink,
     LangfuseSdkSink,
     LangfuseTracer,
     NoopTraceSink,
     SpanRecord,
+    TracedEventLogger,
     TraceRecord,
     TraceSink,
     TracingConfig,
@@ -12,12 +14,14 @@ from backend.harness.tracing.langfuse_tracer import (
 
 __all__ = [
     "InMemoryTraceSink",
+    "JsonlTraceSink",
     "LangfuseSdkSink",
     "LangfuseTracer",
     "NoopTraceSink",
     "SpanRecord",
     "TraceRecord",
     "TraceSink",
+    "TracedEventLogger",
     "TracingConfig",
     "scrub_payload",
 ]

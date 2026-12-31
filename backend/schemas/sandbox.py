@@ -2,10 +2,13 @@ from typing import Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
+from backend.schemas import CONTRACT_VERSION
+
 
 class ExecResult(BaseModel):
     """Result of executing a command inside a sandbox."""
 
+    schema_version: str = CONTRACT_VERSION
     exit_code: int
     stdout: str
     stderr: str
@@ -27,6 +30,7 @@ class Sandbox(Protocol):
 class CheckResult(BaseModel):
     """Outcome of a configured verification check (e.g. pytest, ruff)."""
 
+    schema_version: str = CONTRACT_VERSION
     name: str
     passed: bool
     output: str

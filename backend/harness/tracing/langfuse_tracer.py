@@ -118,6 +118,39 @@ class InMemoryTraceSink:
         self.flushed += 1
 
 
+class JsonlTraceSink:
+    """File-backed JSONL sink writing scrubbed TraceRecord and SpanRecord lines."""
+
+    def __init__(self, path: str | Any, *, secondary: TraceSink | None = None) -> None:
+        from pathlib import Path
+
+        self.path = Path(path)
+        self._secondary = secondary
+
+    def _append(self, record_type: str, payload: dict[str, Any]) -> None:
+        import json
+
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        line = json.dumps({"record_type": record_type, **payload}, ensure_ascii=False)
+        with self.path.open("a", encoding="utf-8") as fh:
+            fh.write(line + "\n")
+            fh.flush()
+
+    def send_trace(self, trace: TraceRecord) -> None:
+        self._append("trace", trace.model_dump(mode="json"))
+        if self._secondary is not None:
+            self._secondary.send_trace(trace)
+
+    def send_span(self, span: SpanRecord) -> None:
+        self._append("span", span.model_dump(mode="json"))
+        if self._secondary is not None:
+            self._secondary.send_span(span)
+
+    def flush(self) -> None:
+        if self._secondary is not None:
+            self._secondary.flush()
+
+
 class NoopTraceSink:
     """No-op sink used when Langfuse credentials are not configured."""
 
@@ -300,3 +333,26 @@ class LangfuseTracer:
 
     def flush(self) -> None:
         self._sink.flush()
+
+
+class TracedEventLogger:
+    """Wraps JsonlEventLogger to forward every emitted Event to a LangfuseTracer."""
+
+    def __init__(self, inner: Any, tracer: LangfuseTracer) -> None:
+        self._inner = inner
+        self._tracer = tracer
+
+    @property
+    def position(self) -> int:
+        return int(getattr(self._inner, "position", 0))
+
+    def emit(
+        self,
+        kind: EventKind | str,
+        data: dict[str, Any] | None = None,
+        *,
+        step: int | None = None,
+    ) -> Event:
+        event = self._inner.emit(kind, data, step=step)
+        self._tracer.record_event(event)
+        return event
