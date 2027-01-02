@@ -23,6 +23,7 @@ class LoopState:
     consecutive_same_error: int = 0
     seen_call_ids: set[str] = field(default_factory=set)
     call_result_counts: dict[str, int] = field(default_factory=dict)
+    consecutive_no_progress: int = 0
     changed_files: list[str] = field(default_factory=list)
     completed_by: str = "none"
     paused_seconds: float = 0.0
@@ -51,3 +52,13 @@ class LoopState:
         count = self.call_result_counts.get(signature, 0) + 1
         self.call_result_counts[signature] = count
         return count
+
+    def reset_no_progress(self) -> None:
+        self.consecutive_no_progress = 0
+
+    def invalidate_read_signatures(self, rel_path: str) -> None:
+        norm = rel_path.strip().replace("\\", "/")
+        norm = norm.removeprefix("./")
+        prefix = f"read:{norm}:"
+        for key in [k for k in self.call_result_counts if k.startswith(prefix)]:
+            del self.call_result_counts[key]
