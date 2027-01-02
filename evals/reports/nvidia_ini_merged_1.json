@@ -1,0 +1,61 @@
+{
+  "prefix": "nvidia_ini",
+  "model_alias": "nvidia-test",
+  "model_id": "nvidia/nemotron-3.5-super-vl-120b-a12b",
+  "provider": "nvidia",
+  "total_slots": 1,
+  "completed_slots": 1,
+  "passed_slots": 1,
+  "visible_passed_slots": 1,
+  "hidden_passed_slots": 1,
+  "median_visible_per_rep": 1.0,
+  "median_hidden_per_rep": 1.0,
+  "median_passed_per_rep": 1.0,
+  "no_progress_stops": 0,
+  "h13_2_met": false,
+  "canonical_runs": [
+    {
+      "task_id": "refactor-ini-parser-010",
+      "rep": 1,
+      "attempt": 1,
+      "key_label": "nvidia_key_1",
+      "outcome_bucket": "pass",
+      "passed": true,
+      "visible_passed": true,
+      "hidden_passed": true,
+      "steps": 8,
+      "total_tokens": 27648,
+      "cost_usd": 0.0,
+      "cost_inr": 0.0,
+      "duration_s": 38.62700897100149,
+      "reason": "",
+      "json_path": "evals/reports/nvidia_ini_r1_refactor-ini-parser-010_a1_20270102_134230.json",
+      "md_path": "evals/reports/nvidia_ini_r1_refactor-ini-parser-010_a1_20270102_134230.md",
+      "log_path": "/mnt/c/Users/mohit/Downloads/NextAI/.harness_logs/run_refactor-ini-parser-010_a9b8775f.jsonl",
+      "exit_code": 0
+    }
+  ],
+  "all_attempts": [
+    {
+      "task_id": "refactor-ini-parser-010",
+      "rep": 1,
+      "attempt": 1,
+      "key_label": "nvidia_key_1",
+      "outcome_bucket": "pass",
+      "passed": true,
+      "visible_passed": true,
+      "hidden_passed": true,
+      "steps": 8,
+      "total_tokens": 27648,
+      "cost_usd": 0.0,
+      "cost_inr": 0.0,
+      "duration_s": 38.62700897100149,
+      "reason": "",
+      "json_path": "evals/reports/nvidia_ini_r1_refactor-ini-parser-010_a1_20270102_134230.json",
+      "md_path": "evals/reports/nvidia_ini_r1_refactor-ini-parser-010_a1_20270102_134230.md",
+      "log_path": "/mnt/c/Users/mohit/Downloads/NextAI/.harness_logs/run_refactor-ini-parser-010_a9b8775f.jsonl",
+      "exit_code": 0
+    }
+  ],
+  "exhausted_keys": []
+}

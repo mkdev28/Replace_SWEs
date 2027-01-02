@@ -16,7 +16,7 @@ def _docker_ready() -> bool:
         ["docker", "info"],
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=20,
         check=False,
     )
     if info.returncode != 0:
@@ -25,7 +25,7 @@ def _docker_ready() -> bool:
         ["docker", "image", "inspect", SANDBOX_IMAGE],
         capture_output=True,
         text=True,
-        timeout=5,
+        timeout=20,
         check=False,
     )
     return img.returncode == 0

@@ -1,7 +1,7 @@
 # State: B
 
-- **Current module**: `M38` (Wire harness security, CLI, context, tracing, resume/replay & contract versioning)
-- **Branch**: `mod/M38-wire-harness-integration`
-- **Status**: `review` (`vault.py verify M38` passed: `ruff` clean, `428 passed, 1 skipped`, `0` failed; PR #53 open).
-- **Next**: Human PR review + merge PR #53 + `python scripts/vault.py accept M38`, then `M29` (Harness stage gate).
+- **Current module**: `M29` (Harness stage gate)
+- **Branch**: `mod/M29-harness-stage-gate`
+- **Status**: `review` (`RUN_DOCKER_SECURITY=1 HARNESS_SANDBOX_IMAGE=harness-sandbox:check python scripts/vault.py verify M29` passed: `ruff` clean, `443 passed, 1 skipped`; `baseline_v4` `25/30` `83.3%`, `H13 #2 = YES`).
+- **Next**: Commit remaining changes, push PR for teammate review, merge, and `python scripts/vault.py accept M29`, then move to the next module from `vault.py next`.
 - **Blocked**: None.

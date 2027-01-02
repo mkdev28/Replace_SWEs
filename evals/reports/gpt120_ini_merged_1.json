@@ -1,0 +1,61 @@
+{
+  "prefix": "gpt120_ini",
+  "model_alias": "strong-planner",
+  "model_id": "openai/gpt-oss-120b",
+  "provider": "groq",
+  "total_slots": 1,
+  "completed_slots": 1,
+  "passed_slots": 1,
+  "visible_passed_slots": 1,
+  "hidden_passed_slots": 1,
+  "median_visible_per_rep": 1.0,
+  "median_hidden_per_rep": 1.0,
+  "median_passed_per_rep": 1.0,
+  "no_progress_stops": 0,
+  "h13_2_met": false,
+  "canonical_runs": [
+    {
+      "task_id": "refactor-ini-parser-010",
+      "rep": 1,
+      "attempt": 1,
+      "key_label": "groq_key_1",
+      "outcome_bucket": "pass",
+      "passed": true,
+      "visible_passed": true,
+      "hidden_passed": true,
+      "steps": 6,
+      "total_tokens": 13222,
+      "cost_usd": 0.0025278,
+      "cost_inr": 0.24014100000000002,
+      "duration_s": 86.53257987599864,
+      "reason": "",
+      "json_path": "evals/reports/gpt120_ini_r1_refactor-ini-parser-010_a1_20270102_134327.json",
+      "md_path": "evals/reports/gpt120_ini_r1_refactor-ini-parser-010_a1_20270102_134327.md",
+      "log_path": "/mnt/c/Users/mohit/Downloads/NextAI/.harness_logs/run_refactor-ini-parser-010_c7c0b087.jsonl",
+      "exit_code": 0
+    }
+  ],
+  "all_attempts": [
+    {
+      "task_id": "refactor-ini-parser-010",
+      "rep": 1,
+      "attempt": 1,
+      "key_label": "groq_key_1",
+      "outcome_bucket": "pass",
+      "passed": true,
+      "visible_passed": true,
+      "hidden_passed": true,
+      "steps": 6,
+      "total_tokens": 13222,
+      "cost_usd": 0.0025278,
+      "cost_inr": 0.24014100000000002,
+      "duration_s": 86.53257987599864,
+      "reason": "",
+      "json_path": "evals/reports/gpt120_ini_r1_refactor-ini-parser-010_a1_20270102_134327.json",
+      "md_path": "evals/reports/gpt120_ini_r1_refactor-ini-parser-010_a1_20270102_134327.md",
+      "log_path": "/mnt/c/Users/mohit/Downloads/NextAI/.harness_logs/run_refactor-ini-parser-010_c7c0b087.jsonl",
+      "exit_code": 0
+    }
+  ],
+  "exhausted_keys": []
+}

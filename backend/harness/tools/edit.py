@@ -67,7 +67,11 @@ class EditInput(BaseModel):
 
     path: str = Field(min_length=1, description="Relative path to the file to edit.")
     old_text: str = Field(min_length=1, description="Exact text to replace (must match once).")
-    new_text: str = Field(description="Replacement text.")
+    new_text: str = Field(
+        description=(
+            "Exact literal replacement text (never include unified-diff '+', '-', or '@@' markers)."
+        )
+    )
 
 
 def _format_edit_context(
@@ -146,8 +150,9 @@ class EditTool:
                     output=(
                         f"Edit rejected for '{args.path}': resulting Python has a SyntaxError "
                         f"at line {lineno} ({exc.msg}) and appears to contain unified-diff "
-                        "markers ('+', '-', or '@@'). Pass literal replacement code only; "
-                        "original file was left unchanged."
+                        "markers ('+', '-', or '@@'). Strip all leading '+'/'-' diff prefixes "
+                        "and retry `edit` with literal code only (do not re-read the unchanged "
+                        "file); original file was left unchanged."
                     ),
                 )
         target.write_bytes(updated.encode("utf-8"))
