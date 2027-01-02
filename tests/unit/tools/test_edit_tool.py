@@ -251,3 +251,39 @@ def test_edit_warns_on_return_outside_function() -> None:
     assert "SyntaxError" in warning
     assert "'return' outside function" in warning
     assert "line 3" in warning
+
+
+def test_edit_rejects_diff_contamination_without_modifying_file(tmp_path: Path) -> None:
+    target = tmp_path / "limiter.py"
+    original = "def allow(x: int) -> bool:\n    return x > 0\n"
+    original_bytes = original.encode("utf-8")
+    target.write_bytes(original_bytes)
+
+    tool = EditTool()
+    res = tool.run(
+        EditInput(
+            path="limiter.py",
+            old_text="    return x > 0",
+            new_text="    # check\n+    return x >= 0",
+        ),
+        str(tmp_path),
+    )
+    assert res.ok is False
+    assert "unified-diff" in res.output
+    assert "left unchanged" in res.output
+    assert target.read_bytes() == original_bytes
+
+
+def test_edit_noop_identical_text_has_helpful_next_step(tmp_path: Path) -> None:
+    target = tmp_path / "a.py"
+    original_bytes = b"x = 1\n"
+    target.write_bytes(original_bytes)
+
+    res = EditTool().run(
+        EditInput(path="a.py", old_text="x = 1", new_text="x = 1"),
+        str(tmp_path),
+    )
+    assert res.ok is False
+    assert "identical" in res.output
+    assert "run tests or call finish" in res.output
+    assert target.read_bytes() == original_bytes

@@ -1,7 +1,23 @@
+import ast
+
 from pydantic import BaseModel, Field
 
 from backend.harness.tools.path_guard import resolve_workspace_path
 from backend.schemas.tool import ToolResult
+
+
+def _has_diff_contamination(old_text: str, new_text: str) -> bool:
+    """Detect unified-diff hunk/line markers newly introduced into `new_text`."""
+    old_lines = set(old_text.splitlines())
+    for line in new_text.splitlines():
+        if line in old_lines:
+            continue
+        stripped = line.lstrip()
+        if stripped.startswith("@@ ") and " @@" in stripped:
+            return True
+        if stripped.startswith(("+ ", "+\t", "- ", "-\t")):
+            return True
+    return False
 
 
 def check_python_syntax_warning(
@@ -94,7 +110,8 @@ class EditTool:
                 ok=False,
                 output=(
                     f"No changes made to '{args.path}': "
-                    "old_text and new_text are identical."
+                    "old_text and new_text are identical. "
+                    "If the file is already correct, run tests or call finish."
                 ),
             )
 
@@ -119,6 +136,20 @@ class EditTool:
 
         start_offset = content.index(args.old_text)
         updated = content.replace(args.old_text, args.new_text, 1)
+        if args.path.endswith(".py") and _has_diff_contamination(args.old_text, args.new_text):
+            try:
+                ast.parse(updated, filename=args.path)
+            except SyntaxError as exc:
+                lineno = exc.lineno if exc.lineno is not None else "?"
+                return ToolResult(
+                    ok=False,
+                    output=(
+                        f"Edit rejected for '{args.path}': resulting Python has a SyntaxError "
+                        f"at line {lineno} ({exc.msg}) and appears to contain unified-diff "
+                        "markers ('+', '-', or '@@'). Pass literal replacement code only; "
+                        "original file was left unchanged."
+                    ),
+                )
         target.write_bytes(updated.encode("utf-8"))
         snippet = _format_edit_context(updated, start_offset, args.new_text)
         output = f"Updated '{args.path}'.\n{snippet}" if snippet else f"Updated '{args.path}'."
