@@ -243,17 +243,32 @@ class _PacedTrimmingAdapter:
             max_tokens=max_tokens,
         )
         if self._exceeds_empty_window(est_in, est_out):
-            forced_messages, forced_trimmed = trim_tool_history(
-                send_messages,
-                tools,
-                threshold_tokens=self._spec.trim_threshold_tokens,
-                keep_recent_tool_calls=self._spec.keep_recent_tool_calls,
-                force=True,
-            )
-            if forced_trimmed > 0:
-                send_messages = forced_messages
-                trimmed_count += forced_trimmed
-                est_in = estimate_tokens(send_messages, tools)
+            keep_candidates: list[int] = []
+            for k in (self._spec.keep_recent_tool_calls, 3, 1, 0):
+                if k <= self._spec.keep_recent_tool_calls and k not in keep_candidates:
+                    keep_candidates.append(k)
+            for keep in keep_candidates:
+                forced_messages, forced_trimmed = trim_tool_history(
+                    send_messages,
+                    tools,
+                    threshold_tokens=self._spec.trim_threshold_tokens,
+                    keep_recent_tool_calls=keep,
+                    force=True,
+                )
+                if forced_trimmed > 0:
+                    send_messages = forced_messages
+                    trimmed_count += forced_trimmed
+                    est_in = estimate_tokens(send_messages, tools)
+                if not self._exceeds_empty_window(est_in, est_out):
+                    break
+
+        est_out, call_max_tokens = self._pacer.clamp_output_budget(
+            estimated_input_tokens=est_in,
+            estimated_output_tokens=est_out,
+            max_tokens=max_tokens,
+            output_reserve_tokens=self._spec.output_reserve_tokens,
+            tokens_per_minute=self._spec.tokens_per_minute,
+        )
 
         ticket = self._pacer.acquire(
             model,
@@ -268,7 +283,7 @@ class _PacedTrimmingAdapter:
                 send_messages,
                 tools,
                 model=model,
-                max_tokens=max_tokens,
+                max_tokens=call_max_tokens,
                 temperature=temperature,
             )
         except Exception:
@@ -966,6 +981,25 @@ def run_eval_task(
     )
 
 
+_INFRA_CRASH_MARKERS = (
+    "sandbox crashed",
+    "server error",
+    "failed to start docker",
+    "git_workspace_error",
+)
+_TIMEOUT_OR_CONNECTION_MARKERS = (
+    "timeout",
+    "timed out",
+    "connection error",
+    "connection reset",
+    "connection refused",
+    "network error",
+    "urlerror",
+    "remote end closed",
+    "temporarily unavailable",
+)
+
+
 def _classify_outcome_bucket(
     *,
     passed: bool,
@@ -979,20 +1013,18 @@ def _classify_outcome_bucket(
     if (
         _is_daily_quota_failure(None, reason)
         or "rate limit" in lowered
+        or "per-minute limit" in lowered
+        or "oversizedcallerror" in lowered
         or "429" in reason
     ):
         return "quota_stop"
+    if run_status in {"failed", "blocked"} and any(
+        marker in lowered for marker in _TIMEOUT_OR_CONNECTION_MARKERS
+    ):
+        return "infra_crash"
     if run_status == "failed" and (
         not hidden_ran
-        or any(
-            marker in lowered
-            for marker in (
-                "sandbox crashed",
-                "server error",
-                "failed to start docker",
-                "git_workspace_error",
-            )
-        )
+        or any(marker in lowered for marker in _INFRA_CRASH_MARKERS)
     ):
         return "infra_crash"
     return "model_fail"

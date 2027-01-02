@@ -1,3 +1,4 @@
+import hashlib
 import json
 import time
 import uuid
@@ -21,6 +22,7 @@ from backend.harness.loop.limits import (
     check_limits,
     remaining_max_tokens,
 )
+from backend.harness.loop.pacing import OversizedCallError
 from backend.harness.loop.state import LoopState
 from backend.harness.sandbox.docker_sandbox import DEFAULT_PROTECTED_PATHS
 from backend.harness.sandbox.git_workspace import GitWorkspace, GitWorkspaceError
@@ -120,9 +122,82 @@ def _state_snapshot(state: LoopState, now_s: float) -> dict[str, Any]:
         "consecutive_same_error": state.consecutive_same_error,
         "last_error": state.last_error,
         "call_result_counts": dict(state.call_result_counts),
+        "consecutive_no_progress": state.consecutive_no_progress,
         "total_cost_usd": state.total_cost_usd,
         "budget_warned": state.budget_warned,
     }
+
+
+def _build_tool_signature(call: Any, result: Any) -> str:
+    """Build a normalized signature for repeated-operation detection.
+
+    For `read`, hashes normalized returned content (excluding metadata) together with
+    normalized path and `line_start` so distinct line ranges stay distinct while
+    minor `line_end` tweaks on identical unchanged content still match.
+    """
+    if call.name == "read":
+        raw_path = str(call.args.get("path") or "").strip().replace("\\", "/")
+        raw_path = raw_path.removeprefix("./")
+        start_line = call.args.get("start_line")
+        if start_line is None:
+            start_line = call.args.get("line_start", 1)
+        norm_lines = [line.rstrip() for line in str(result.output).splitlines()]
+        while norm_lines and not norm_lines[0]:
+            norm_lines.pop(0)
+        while norm_lines and not norm_lines[-1]:
+            norm_lines.pop()
+        digest = hashlib.sha256("\n".join(norm_lines).encode("utf-8")).hexdigest()[:16]
+        return f"read:{raw_path}:{start_line}:{result.ok}:{digest}"
+    return json.dumps(
+        {
+            "name": call.name,
+            "args": call.args,
+            "ok": result.ok,
+            "output": result.output,
+        },
+        sort_keys=True,
+    )
+
+
+def _record_progress_and_check_stop(
+    state: LoopState,
+    call: Any,
+    result: Any,
+    *,
+    no_progress_threshold: int,
+    executed: bool = True,
+) -> RunResult | None:
+    """Update repeat/no-progress counters; nudge on threshold, stop after sustained stall."""
+    sig = _build_tool_signature(call, result)
+    count = state.record_call_result(sig)
+    if count == 1:
+        if executed and call.name == "run" and result.ok:
+            state.reset_no_progress()
+        return None
+
+    state.consecutive_no_progress += 1
+    if count > no_progress_threshold:
+        if call.name == "read":
+            target = str(call.args.get("path") or "")
+            nudge = (
+                f"No progress detected: 'read' returned the same unchanged content "
+                f"{count} times for '{target}'. Try editing, running tests, or calling finish."
+            )
+        else:
+            nudge = (
+                f"No progress detected: '{call.name}' repeated the same "
+                f"result {count} times. Try something else."
+            )
+        state.messages.append({"role": "user", "content": nudge})
+
+    stop_threshold = no_progress_threshold + 3
+    if state.consecutive_no_progress >= stop_threshold:
+        return _blocked(
+            state,
+            f"no_progress limit reached: '{call.name}' repeated "
+            f"{state.consecutive_no_progress} times without progress",
+        )
+    return None
 
 
 def _emit(events: Any, kind: str, data: dict[str, Any]) -> None:
@@ -611,9 +686,12 @@ def _handle_reply_tools(
 
         if result.ok and call.name in {"write", "edit"}:
             step_changed = True
+            state.reset_no_progress()
             changed_path = call.args.get("path")
-            if isinstance(changed_path, str) and changed_path and changed_path not in state.changed_files:
-                state.changed_files.append(changed_path)
+            if isinstance(changed_path, str) and changed_path:
+                state.invalidate_read_signatures(changed_path)
+                if changed_path not in state.changed_files:
+                    state.changed_files.append(changed_path)
 
         trimmed_output = trim_output(result.output)
         state.messages.append(
@@ -693,31 +771,20 @@ def _handle_reply_tools(
                 )
             continue
 
-        sig = json.dumps(
-            {
-                "name": call.name,
-                "args": call.args,
-                "ok": result.ok,
-                "output": result.output,
-            },
-            sort_keys=True,
-        )
-        count = state.record_call_result(sig)
-        if count > no_progress_threshold:
-            state.messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        f"No progress detected: '{call.name}' repeated the same "
-                        f"result {count} times. Try something else."
-                    ),
-                }
+        if call.name != "finish":
+            if result.ok:
+                state.clear_error()
+            else:
+                state.record_error(f"{call.name}: {result.output}")
+            stop_result = _record_progress_and_check_stop(
+                state,
+                call,
+                result,
+                no_progress_threshold=no_progress_threshold,
+                executed=executed,
             )
-
-        if result.ok:
-            state.clear_error()
-        else:
-            state.record_error(f"{call.name}: {result.output}")
+            if stop_result is not None:
+                return stop_result
 
     if step_changed and git_workspace is not None:
         commit_sha = git_workspace.commit(f"checkpoint step {state.steps}")
@@ -1157,7 +1224,7 @@ def run_agent(
                     protected_paths,
                     project_id,
                 )
-        except (RateLimitError, ServerError) as exc:
+        except (RateLimitError, ServerError, OversizedCallError) as exc:
             if hasattr(ctx.model, "pop_paused_seconds"):
                 state.paused_seconds += float(ctx.model.pop_paused_seconds())
             return _finalize_result(

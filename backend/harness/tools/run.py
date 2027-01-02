@@ -48,6 +48,27 @@ def _format_exec_output(
     return trimmed
 
 
+def _normalize_run_cmd(cmd: list[str]) -> list[str]:
+    """Normalize pytest invocations to `python -m pytest` with `/tmp/.pytest_cache`.
+
+    Runs after policy evaluation so command-policy enforcement is unchanged.
+    """
+    if not cmd:
+        return cmd
+    if cmd[0] == "pytest":
+        prefix = ["python", "-m", "pytest"]
+        rest = cmd[1:]
+    elif len(cmd) >= 3 and cmd[0] in {"python", "python3"} and cmd[1] == "-m" and cmd[2] == "pytest":
+        prefix = list(cmd[:3])
+        rest = cmd[3:]
+    else:
+        return cmd
+
+    if any("cache_dir=" in arg for arg in rest):
+        return [*prefix, *rest]
+    return [*prefix, "-o", "cache_dir=/tmp/.pytest_cache", *rest]
+
+
 class RunTool:
     """Execute a command inside the configured Sandbox with bounded output."""
 
@@ -73,7 +94,7 @@ class RunTool:
 
     def run(self, args: BaseModel, workspace: str) -> ToolResult:
         assert isinstance(args, RunInput)
-        res = self._sandbox.exec(args.cmd, args.timeout_s)
+        res = self._sandbox.exec(_normalize_run_cmd(args.cmd), args.timeout_s)
         ok = res.exit_code == 0 and not res.timed_out
         output = _format_exec_output(
             res,

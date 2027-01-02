@@ -10,6 +10,42 @@ def _utc_now_iso() -> str:
     return datetime.now(UTC).isoformat()
 
 
+def _repair_trailing_incomplete_line(path: Path) -> None:
+    """Truncate a corrupt/partial trailing JSONL line or ensure trailing newline before append."""
+    if not path.is_file() or path.stat().st_size == 0:
+        return
+    with path.open("rb+") as fh:
+        raw = fh.read()
+        if not raw:
+            return
+        lines = raw.splitlines(keepends=True)
+        # Drop any trailing blank lines when inspecting the last actual record.
+        end_idx = len(lines)
+        while end_idx > 0 and not lines[end_idx - 1].strip():
+            end_idx -= 1
+        if end_idx == 0:
+            if not raw.endswith(b"\n"):
+                fh.seek(0, 2)
+                fh.write(b"\n")
+                fh.flush()
+            return
+        last_line = lines[end_idx - 1]
+        try:
+            Event.model_validate_json(last_line.decode("utf-8"))
+        except (UnicodeDecodeError, ValueError):
+            truncate_to = sum(len(chunk) for chunk in lines[: end_idx - 1])
+            fh.seek(truncate_to)
+            fh.truncate()
+            if truncate_to > 0 and not lines[end_idx - 2].endswith(b"\n"):
+                fh.write(b"\n")
+            fh.flush()
+            return
+        if not raw.endswith(b"\n"):
+            fh.seek(0, 2)
+            fh.write(b"\n")
+            fh.flush()
+
+
 class JsonlEventLogger:
     """Append-only JSON Lines writer for harness run events (H5.7)."""
 
@@ -26,10 +62,11 @@ class JsonlEventLogger:
         self.project_id = project_id
         self._now_fn = now_fn
         self._current_step = 0
+        self._checked_tail = False
         if self.path.exists():
             self._position = sum(
                 1
-                for line in self.path.read_text(encoding="utf-8").splitlines()
+                for line in self.path.read_text(encoding="utf-8", errors="replace").splitlines()
                 if line.strip()
             )
         else:
@@ -62,6 +99,9 @@ class JsonlEventLogger:
             data=payload,
         )
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not self._checked_tail:
+            _repair_trailing_incomplete_line(self.path)
+            self._checked_tail = True
         with self.path.open("a", encoding="utf-8") as fh:
             fh.write(event.model_dump_json() + "\n")
             fh.flush()

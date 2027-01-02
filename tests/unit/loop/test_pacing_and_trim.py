@@ -43,10 +43,14 @@ def test_models_yaml_loads_optional_pacing_and_trim_fields() -> None:
     assert cfg.models["strong-planner"].tokens_per_minute == 8000
     assert cfg.models["qwen-test"].tokens_per_minute == 8000
     assert cfg.models["qwen-test"].input_tokens_per_minute == 7000
-    for spec in cfg.models.values():
+    for alias, spec in cfg.models.items():
         assert spec.output_reserve_tokens == 256
-        assert spec.trim_threshold_tokens == 3000
-        assert spec.keep_recent_tool_calls == 3
+        if alias == "cheap-coder":
+            assert spec.trim_threshold_tokens == 5000
+            assert spec.keep_recent_tool_calls == 6
+        else:
+            assert spec.trim_threshold_tokens == 3000
+            assert spec.keep_recent_tool_calls == 3
 
 
 def test_pacer_rolling_window_replaces_estimate_and_carries_over_calls() -> None:
@@ -474,3 +478,95 @@ def test_trim_tool_history_preserves_gemini_thought_signature() -> None:
     assert count == 1
     assert trimmed[2]["tool_calls"][0]["extra_content"] == {"google": {"thought_signature": sig}}
     assert "[trimmed read result for src/a.py" in trimmed[3]["content"]
+
+
+def test_forced_trim_progressively_reduces_to_zero_and_clamps_provider_max_tokens() -> None:
+    clock = _FakeClock(start=0.0)
+    pacer = ModelPacer(clock=clock, sleep=clock.sleep)
+    spec = ModelSpec(
+        provider="groq",
+        model_id="m",
+        max_tokens=8192,
+        tokens_per_minute=8000,
+        output_reserve_tokens=256,
+        trim_threshold_tokens=5000,
+        keep_recent_tool_calls=6,
+    )
+    # Build 6 recent tool calls (~2000 chars each = ~500 tokens each -> ~3000+ tool tokens)
+    # so keep=6 alone would exceed 8000 when combined with a large previous output (6000).
+    inner = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id=f"c{i}", name="read", args={"path": f"f{i}.py"})],
+                usage=Usage(input_tokens=600, output_tokens=50 if i < 5 else 6000),
+                stop_reason="tool_calls",
+            )
+            for i in range(6)
+        ]
+        + [
+            ModelReply(
+                tool_calls=[ToolCall(id="fin", name="finish", args={"value": "done"})],
+                usage=Usage(input_tokens=500, output_tokens=50),
+                stop_reason="tool_calls",
+            )
+        ]
+    )
+    read_tool = FakeTool("read", ok=True, output="X" * 2000)
+    paced = _PacedTrimmingAdapter(inner, spec=spec, pacer=pacer)
+    ctx = RunContext(
+        model=paced,
+        tools={"read": read_tool, "finish": FakeTool("finish")},
+        policy=FakePolicy(),
+    )
+    res = run_agent(
+        make_config(tools=["read", "finish"], limits=Limits(max_steps=10)),
+        TaskInput(),
+        ctx,
+        clock=clock,
+        max_tokens=8192,
+    )
+    assert res.status == "done"
+    # On step 7 (after 6000-token output), forced trim dropped kept tool calls and clamped max_tokens <= 8000 - est_in
+    last_call = inner.calls[-1]
+    assert last_call.max_tokens < 8192
+    assert any("[trimmed read result" in str(m.get("content", "")) for m in last_call.messages)
+    assert estimate_tokens(last_call.messages, last_call.tools) + last_call.max_tokens <= 8000
+
+
+def test_true_oversized_call_suspends_as_blocked_without_crashing() -> None:
+    clock = _FakeClock(start=0.0)
+    pacer = ModelPacer(clock=clock, sleep=clock.sleep)
+    spec = ModelSpec(
+        provider="groq",
+        model_id="m",
+        max_tokens=8192,
+        tokens_per_minute=500,
+        output_reserve_tokens=256,
+        trim_threshold_tokens=300,
+        keep_recent_tool_calls=6,
+    )
+    inner = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="c1", name="finish", args={"value": "done"})],
+                usage=Usage(input_tokens=400, output_tokens=50),
+                stop_reason="tool_calls",
+            )
+        ]
+    )
+    paced = _PacedTrimmingAdapter(inner, spec=spec, pacer=pacer)
+    ctx = RunContext(
+        model=paced,
+        tools={"finish": FakeTool("finish")},
+        policy=FakePolicy(),
+    )
+    res = run_agent(
+        make_config(tools=["finish"]),
+        TaskInput(),
+        ctx,
+        clock=clock,
+        max_tokens=8192,
+    )
+    assert res.status == "blocked"
+    assert "per-minute limit" in res.reason
+
