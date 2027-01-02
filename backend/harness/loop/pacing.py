@@ -85,6 +85,28 @@ class ModelPacer:
         guess = max(max(0, output_reserve_tokens), max(0, last_out))
         return min(max(0, max_tokens), guess)
 
+    @staticmethod
+    def clamp_output_budget(
+        *,
+        estimated_input_tokens: int,
+        estimated_output_tokens: int,
+        max_tokens: int,
+        output_reserve_tokens: int,
+        tokens_per_minute: int | None,
+    ) -> tuple[int, int]:
+        """Clamp (est_out, call_max_tokens) to remaining TPM budget when >= output_reserve."""
+        if tokens_per_minute is None:
+            return estimated_output_tokens, max_tokens
+        remaining = tokens_per_minute - estimated_input_tokens
+        if remaining >= max(0, output_reserve_tokens) and (
+            estimated_input_tokens + estimated_output_tokens > tokens_per_minute
+            or estimated_input_tokens + max_tokens > tokens_per_minute
+        ):
+            clamped_max = min(max_tokens, remaining)
+            clamped_out = min(estimated_output_tokens, clamped_max)
+            return clamped_out, clamped_max
+        return estimated_output_tokens, max_tokens
+
     def _prune(self, model_id: str, now: float) -> list[_UsageEntry]:
         entries = self._entries.setdefault(model_id, [])
         cutoff = now - self._window_seconds

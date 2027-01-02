@@ -313,3 +313,133 @@ def test_read_line_end_variation_nudges_at_three_and_stops_at_five_no_progress()
     # Nudge appears after call 3 (index 3) and not before call 3 (index 2).
     assert not any("No progress detected" in str(m.get("content", "")) for m in model.calls[2].messages)
     assert any("No progress detected" in str(m.get("content", "")) for m in model.calls[3].messages)
+
+
+def test_start_line_and_end_line_multi_range_vs_repeated_end_line() -> None:
+    read_tool = FakeTool("read", ok=True, output="identical chunk")
+    edit_tool = FakeTool("edit", ok=True, output="updated")
+
+    # Distinct start_line (even with identical output) -> never triggers no_progress
+    distinct_model = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id="r1", name="read", args={"path": "big.py", "start_line": 1, "end_line": 100})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="r2", name="read", args={"path": "big.py", "start_line": 101, "end_line": 200})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="r3", name="read", args={"path": "big.py", "start_line": 201, "end_line": 300})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="e1", name="edit", args={"path": "big.py"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+            ModelReply(
+                tool_calls=[ToolCall(id="f1", name="finish", args={"value": "done"})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            ),
+        ]
+    )
+    res_ok = run_agent(
+        make_config(tools=["read", "edit", "finish"]),
+        TaskInput(),
+        RunContext(
+            model=distinct_model,
+            tools={"read": read_tool, "edit": edit_tool, "finish": FakeTool("finish")},
+            policy=FakePolicy(),
+        ),
+        no_progress_threshold=2,
+    )
+    assert res_ok.status == "done"
+
+    # Repeated end_line tweaks on start_line=1 -> nudges at 3, stops at 5
+    repeat_model = FakeModelAdapter(
+        [
+            ModelReply(
+                tool_calls=[ToolCall(id=f"r{i}", name="read", args={"path": "s.py", "start_line": 1, "end_line": end})],
+                usage=Usage(input_tokens=10, output_tokens=5),
+            )
+            for i, end in enumerate((400, 200, 200, 20, 20, 20), start=1)
+        ]
+    )
+    res_stop = run_agent(
+        make_config(tools=["read", "finish"]),
+        TaskInput(),
+        RunContext(
+            model=repeat_model,
+            tools={"read": read_tool, "finish": FakeTool("finish")},
+            policy=FakePolicy(),
+        ),
+        no_progress_threshold=2,
+    )
+    assert res_stop.status == "blocked"
+    assert "no_progress limit reached" in res_stop.reason
+
+
+def test_policy_denied_and_failing_run_do_not_reset_no_progress() -> None:
+    from backend.schemas.policy import Decision
+
+    class _DenyBashPolicy(FakePolicy):
+        def check(self, agent: str, call: ToolCall) -> Decision:
+            if call.name == "run" and call.args.get("cmd") == ["bash", "-lc", "pytest"]:
+                return Decision(action="deny", reason="bash -lc not allowed")
+            return Decision(action="allow", reason="ok")
+
+    read_tool = FakeTool("read", ok=True, output="1: x = 1\n")
+    fail_run = FakeTool("run", ok=False, output="Exit code 1\n1 failed")
+    model = FakeModelAdapter(
+        [
+            ModelReply(tool_calls=[ToolCall(id="r1", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),
+            ModelReply(tool_calls=[ToolCall(id="r2", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),  # cnp=1
+            ModelReply(tool_calls=[ToolCall(id="r3", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),  # cnp=2
+            ModelReply(tool_calls=[ToolCall(id="d1", name="run", args={"cmd": ["bash", "-lc", "pytest"]})], usage=Usage(input_tokens=10, output_tokens=5)),  # denied: must NOT reset
+            ModelReply(tool_calls=[ToolCall(id="f_run", name="run", args={"cmd": ["pytest"]})], usage=Usage(input_tokens=10, output_tokens=5)),  # failing run: must NOT reset
+            ModelReply(tool_calls=[ToolCall(id="r4", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),  # cnp=3
+            ModelReply(tool_calls=[ToolCall(id="r5", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),  # cnp=4
+            ModelReply(tool_calls=[ToolCall(id="r6", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),  # cnp=5 -> stop
+        ]
+    )
+    res = run_agent(
+        make_config(tools=["read", "run", "finish"]),
+        TaskInput(),
+        RunContext(
+            model=model,
+            tools={"read": read_tool, "run": fail_run, "finish": FakeTool("finish")},
+            policy=_DenyBashPolicy(),
+        ),
+        no_progress_threshold=2,
+    )
+    assert res.status == "blocked"
+    assert "no_progress limit reached" in res.reason
+
+
+def test_passing_run_resets_no_progress_counter() -> None:
+    read_tool = FakeTool("read", ok=True, output="1: x = 1\n")
+    pass_run = FakeTool("run", ok=True, output="1 passed")
+    model = FakeModelAdapter(
+        [
+            ModelReply(tool_calls=[ToolCall(id="r1", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),
+            ModelReply(tool_calls=[ToolCall(id="r2", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),  # cnp=1
+            ModelReply(tool_calls=[ToolCall(id="r3", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),  # cnp=2
+            ModelReply(tool_calls=[ToolCall(id="r4", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),  # cnp=3
+            ModelReply(tool_calls=[ToolCall(id="p1", name="run", args={"cmd": ["pytest"]})], usage=Usage(input_tokens=10, output_tokens=5)),  # ok=True -> resets cnp=0
+            ModelReply(tool_calls=[ToolCall(id="r5", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),  # cnp=1
+            ModelReply(tool_calls=[ToolCall(id="r6", name="read", args={"path": "a.py", "start_line": 1, "end_line": 200})], usage=Usage(input_tokens=10, output_tokens=5)),  # cnp=2 (not 5!)
+            ModelReply(tool_calls=[ToolCall(id="fin", name="finish", args={"value": "done"})], usage=Usage(input_tokens=10, output_tokens=5)),
+        ]
+    )
+    res = run_agent(
+        make_config(tools=["read", "run", "finish"]),
+        TaskInput(),
+        RunContext(
+            model=model,
+            tools={"read": read_tool, "run": pass_run, "finish": FakeTool("finish")},
+            policy=FakePolicy(),
+        ),
+        no_progress_threshold=2,
+    )
+    assert res.status == "done"

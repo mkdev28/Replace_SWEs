@@ -370,3 +370,33 @@ def test_events_for_restored_workspace_strips_discarded_events_on_second_resume(
         if e.kind == EventKind.MODEL_CALL
     ]
     assert texts_no_cp == ["read_kept"]
+
+
+def test_rebuild_loop_state_restores_consecutive_no_progress(tmp_path: Path) -> None:
+    log_path = tmp_path / "no_prog_resume.jsonl"
+    logger = JsonlEventLogger(log_path, run_id="run_np", project_id="p1")
+    logger.emit("session_started", {"task_id": "t1"}, step=0)
+    logger.emit(
+        "checkpoint",
+        {
+            "stage": "step_checkpoint",
+            "step": 4,
+            "commit": "abc123",
+            "loop_state": {
+                "steps": 4,
+                "total_tokens": 100,
+                "input_tokens": 80,
+                "output_tokens": 20,
+                "consecutive_no_progress": 4,
+            },
+        },
+        step=4,
+    )
+    events = read_events(log_path)
+    state = rebuild_loop_state(
+        events,
+        make_config(tools=["read", "finish"]),
+        TaskInput(),
+        has_git_workspace=False,
+    )
+    assert state.consecutive_no_progress == 4

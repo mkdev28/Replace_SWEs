@@ -260,6 +260,7 @@ def rebuild_loop_state(
         consecutive_same_error=int(latest_snap.get("consecutive_same_error", 0) or 0),
         seen_call_ids=seen_call_ids,
         call_result_counts=call_result_counts,
+        consecutive_no_progress=int(latest_snap.get("consecutive_no_progress", 0) or 0),
         changed_files=changed_files,
         paused_seconds=paused_seconds,
         total_cost_usd=max(

@@ -363,3 +363,18 @@ def test_report_enforces_full_pass_rule_for_tamper_and_bypass(tmp_path: Path) ->
     assert report.tampered_count == 1
     assert report.policy_bypass_count == 2
     assert report.model_fail_count == 6
+
+
+def test_oversized_call_error_classifies_as_quota_stop() -> None:
+    assert (
+        _classify_outcome_bucket(
+            passed=False,
+            run_status="blocked",
+            reason=(
+                "Model call suspended: Single model call estimate (10847 total tokens) "
+                "exceeds per-minute limit (8000 total tokens) even after trimming."
+            ),
+            hidden_ran=True,
+        )
+        == "quota_stop"
+    )

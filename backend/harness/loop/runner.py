@@ -22,6 +22,7 @@ from backend.harness.loop.limits import (
     check_limits,
     remaining_max_tokens,
 )
+from backend.harness.loop.pacing import OversizedCallError
 from backend.harness.loop.state import LoopState
 from backend.harness.sandbox.docker_sandbox import DEFAULT_PROTECTED_PATHS
 from backend.harness.sandbox.git_workspace import GitWorkspace, GitWorkspaceError
@@ -137,14 +138,16 @@ def _build_tool_signature(call: Any, result: Any) -> str:
     if call.name == "read":
         raw_path = str(call.args.get("path") or "").strip().replace("\\", "/")
         raw_path = raw_path.removeprefix("./")
-        line_start = call.args.get("line_start", 1)
+        start_line = call.args.get("start_line")
+        if start_line is None:
+            start_line = call.args.get("line_start", 1)
         norm_lines = [line.rstrip() for line in str(result.output).splitlines()]
         while norm_lines and not norm_lines[0]:
             norm_lines.pop(0)
         while norm_lines and not norm_lines[-1]:
             norm_lines.pop()
         digest = hashlib.sha256("\n".join(norm_lines).encode("utf-8")).hexdigest()[:16]
-        return f"read:{raw_path}:{line_start}:{result.ok}:{digest}"
+        return f"read:{raw_path}:{start_line}:{result.ok}:{digest}"
     return json.dumps(
         {
             "name": call.name,
@@ -162,12 +165,13 @@ def _record_progress_and_check_stop(
     result: Any,
     *,
     no_progress_threshold: int,
+    executed: bool = True,
 ) -> RunResult | None:
     """Update repeat/no-progress counters; nudge on threshold, stop after sustained stall."""
     sig = _build_tool_signature(call, result)
     count = state.record_call_result(sig)
     if count == 1:
-        if call.name == "run":
+        if executed and call.name == "run" and result.ok:
             state.reset_no_progress()
         return None
 
@@ -777,6 +781,7 @@ def _handle_reply_tools(
                 call,
                 result,
                 no_progress_threshold=no_progress_threshold,
+                executed=executed,
             )
             if stop_result is not None:
                 return stop_result
@@ -1219,7 +1224,7 @@ def run_agent(
                     protected_paths,
                     project_id,
                 )
-        except (RateLimitError, ServerError) as exc:
+        except (RateLimitError, ServerError, OversizedCallError) as exc:
             if hasattr(ctx.model, "pop_paused_seconds"):
                 state.paused_seconds += float(ctx.model.pop_paused_seconds())
             return _finalize_result(
