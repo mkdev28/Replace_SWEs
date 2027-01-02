@@ -70,6 +70,7 @@ class MergedEvalSummary(BaseModel):
     median_visible_per_rep: float
     median_hidden_per_rep: float
     median_passed_per_rep: float
+    no_progress_stops: int = 0
     h13_2_met: bool
     canonical_runs: list[AttemptRecord]
     all_attempts: list[AttemptRecord]
@@ -311,6 +312,9 @@ def merge_attempts(
         median_visible_per_rep=median_vis,
         median_hidden_per_rep=median_hid,
         median_passed_per_rep=median_pass,
+        no_progress_stops=sum(
+            1 for r in canonical if r.reason.startswith("no_progress limit reached")
+        ),
         h13_2_met=h13_2_met,
         canonical_runs=canonical,
         all_attempts=list(all_attempts),
@@ -328,6 +332,7 @@ def format_merged_markdown(summary: MergedEvalSummary) -> str:
         f"- **Median visible / rep:** {summary.median_visible_per_rep:.1f}",
         f"- **Median hidden / rep:** {summary.median_hidden_per_rep:.1f}",
         f"- **Median pass / rep:** {summary.median_passed_per_rep:.1f}",
+        f"- **No-progress stops:** {summary.no_progress_stops}",
         f"- **H13 #2 met:** {'YES' if summary.h13_2_met else 'NO'}",
         f"- **Total attempts recorded:** {len(summary.all_attempts)}",
         f"- **Exhausted key slots:** {', '.join(summary.exhausted_keys) if summary.exhausted_keys else 'none'}",
