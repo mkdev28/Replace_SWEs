@@ -43,10 +43,14 @@ def test_models_yaml_loads_optional_pacing_and_trim_fields() -> None:
     assert cfg.models["strong-planner"].tokens_per_minute == 8000
     assert cfg.models["qwen-test"].tokens_per_minute == 8000
     assert cfg.models["qwen-test"].input_tokens_per_minute == 7000
-    for spec in cfg.models.values():
+    for alias, spec in cfg.models.items():
         assert spec.output_reserve_tokens == 256
-        assert spec.trim_threshold_tokens == 3000
-        assert spec.keep_recent_tool_calls == 3
+        if alias == "cheap-coder":
+            assert spec.trim_threshold_tokens == 5000
+            assert spec.keep_recent_tool_calls == 6
+        else:
+            assert spec.trim_threshold_tokens == 3000
+            assert spec.keep_recent_tool_calls == 3
 
 
 def test_pacer_rolling_window_replaces_estimate_and_carries_over_calls() -> None:

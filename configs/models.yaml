@@ -6,8 +6,8 @@
       "max_tokens": 8192,
       "tokens_per_minute": 8000,
       "output_reserve_tokens": 256,
-      "trim_threshold_tokens": 3000,
-      "keep_recent_tool_calls": 3
+      "trim_threshold_tokens": 5000,
+      "keep_recent_tool_calls": 6
     },
     "strong-planner": {
       "provider": "groq",
